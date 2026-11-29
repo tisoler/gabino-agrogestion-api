@@ -24,8 +24,16 @@ FROM node:24.22.3-alpine
 
 WORKDIR /app
 
-# Binarios para el OCR de análisis de suelo (pdftoppm + tesseract español)
-RUN apk add --no-cache poppler-utils tesseract-ocr tesseract-ocr-data-spa
+# Binarios para el OCR de análisis de suelo (pdftoppm + tesseract español).
+# Con reintentos: si falla la descarga del índice de Alpine (TLS/red), apk
+# no tiene índice y TODOS los paquetes dan "no such package". Se reintenta
+# 5 veces y se verifica que los binarios queden instalados; si se agotan los
+# reintentos el build falla acá en vez de seguir sin OCR.
+RUN ok=0; for i in 1 2 3 4 5; do \
+      if apk add --no-cache poppler-utils tesseract-ocr tesseract-ocr-data-spa; then ok=1; break; fi; \
+      echo "apk add intento $i fallido, reintentando en 10s..."; sleep 10; \
+    done; \
+    [ "$ok" = 1 ] && command -v pdftoppm && command -v tesseract
 
 # Instalar pnpm
 RUN npm install -g pnpm
