@@ -106,6 +106,11 @@ export class CampaniasController {
     required: false,
     description: "IDs de lotes separados por coma",
   })
+  @ApiQuery({
+    name: "tieneSeguro",
+    required: false,
+    description: "true = con seguro gestionado, false = sin seguro",
+  })
   findAll(
     @Request() req,
     @Query("currentEmpresaId") currentEmpresaId?: string,
@@ -115,6 +120,7 @@ export class CampaniasController {
     @Query("idCultivo") idCultivo?: string,
     @Query("idVariedad") idVariedad?: string,
     @Query("idLote") idLote?: string,
+    @Query("tieneSeguro") tieneSeguro?: string,
   ) {
     const parseIds = (s?: string): number[] | undefined =>
       s
@@ -141,6 +147,12 @@ export class CampaniasController {
       idCultivo: parseIds(idCultivo),
       idVariedad: parseIds(idVariedad),
       idLote: parseIds(idLote),
+      tieneSeguro:
+        tieneSeguro === "true" || tieneSeguro === "1"
+          ? true
+          : tieneSeguro === "false" || tieneSeguro === "0"
+            ? false
+            : undefined,
     });
   }
 

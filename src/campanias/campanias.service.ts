@@ -64,6 +64,8 @@ export interface FindCampaniasFilters {
   idLote?: number[];
   idCultivo?: number[];
   idVariedad?: number[];
+  /** true = con empresa de seguros asignada, false = sin asignar. */
+  tieneSeguro?: boolean;
 }
 
 @Injectable()
@@ -164,6 +166,11 @@ export class CampaniasService {
       qb.andWhere("c.id_variedad IN (:...idVariedad)", {
         idVariedad: filters.idVariedad,
       });
+    }
+    if (filters.tieneSeguro === true) {
+      qb.andWhere("c.id_aseguradora IS NOT NULL");
+    } else if (filters.tieneSeguro === false) {
+      qb.andWhere("c.id_aseguradora IS NULL");
     }
 
     qb.orderBy("c.campania", "DESC").addOrderBy("c.id", "DESC");
@@ -286,6 +293,9 @@ export class CampaniasService {
     return {
       ...campania,
       fechaSiembra: fecha,
+      // Manual crudo: la UI lo conserva como valor editable y muestra la
+      // efectiva (labor o manual) de forma optimista.
+      fechaSiembraManual: campania.fechaSiembra,
       fechaSiembraOrigen: origen,
       labores,
       insumos,
