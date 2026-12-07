@@ -75,6 +75,37 @@ const num = (v: number | string | null | undefined): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+export type EstadoProduccion =
+  "pre-siembra" | "vegetativo" | "floracion" | "cosechado";
+
+/**
+ * Umbral provisorio (hasta tener modelos por cultivo): a los 60 días de la
+ * siembra se considera pasada a floración.
+ */
+export const DIAS_A_FLORACION = 60;
+
+/**
+ * Estado fenológico grueso de una producción (regla provisoria, fuente única
+ * usada por el listado, el detalle y los filtros):
+ *  - cosechado: tiene sup. cosechada cargada (> 0).
+ *  - pre-siembra: sin fecha de siembra (ni manual ni por labor).
+ *  - vegetativo / floracion: según días desde la siembra (ver DIAS_A_FLORACION).
+ */
+export function estadoProduccion(
+  fechaSiembra: string | null | undefined,
+  supCosechada: number | string | null | undefined,
+  ahora: Date = new Date(),
+): EstadoProduccion {
+  if (num(supCosechada) > 0) return "cosechado";
+  if (!fechaSiembra) return "pre-siembra";
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(fechaSiembra));
+  if (!m) return "pre-siembra";
+  const siembra = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const hoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
+  const dias = Math.floor((hoy.getTime() - siembra.getTime()) / 86400000);
+  return dias > DIAS_A_FLORACION ? "floracion" : "vegetativo";
+}
+
 export function calcularResultados(
   c: CampaniaParaCalculo,
   dolarInsumo = 1,

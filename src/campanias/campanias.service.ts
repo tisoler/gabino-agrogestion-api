@@ -30,6 +30,8 @@ import {
 import { Roles } from "../constantes";
 import {
   calcularResultados,
+  estadoProduccion,
+  type EstadoProduccion,
   type ResultadosCampania,
 } from "./campanias.calculos";
 import { NotificacionesService } from "../notificaciones/notificaciones.service";
@@ -53,6 +55,10 @@ export interface CampaniaListItem {
   lote?: Lote | null;
   cultivo?: Cultivo | null;
   variedad?: Variedad | null;
+  /** Fecha de siembra efectiva (labor o manual). */
+  fechaSiembra: string | null;
+  /** Estado fenológico (ver estadoProduccion). */
+  estado: EstadoProduccion;
   totales: CampaniaTotales;
 }
 
@@ -66,6 +72,8 @@ export interface FindCampaniasFilters {
   idVariedad?: number[];
   /** true = con empresa de seguros asignada, false = sin asignar. */
   tieneSeguro?: boolean;
+  /** Estados fenológicos (ver estadoProduccion). */
+  estados?: string[];
 }
 
 @Injectable()
@@ -178,10 +186,14 @@ export class CampaniasService {
     if (cabeceras.length === 0) return [];
 
     // Cargamos los detalles (labores / insumos / costos) en bloque para
-    // calcular los totales del dashboard en una sola pasada.
+    // calcular los totales del dashboard en una sola pasada. Las labores
+    // traen su tipo para resolver la fecha de siembra (estado).
     const ids = cabeceras.map((c) => c.id);
     const [labores, insumos, costos] = await Promise.all([
-      this.campaniaLaborRepo.find({ where: { idCampania: In(ids) } }),
+      this.campaniaLaborRepo.find({
+        where: { idCampania: In(ids) },
+        relations: { labor: true },
+      }),
       this.campaniaInsumoRepo.find({ where: { idCampania: In(ids) } }),
       this.campaniaCostoRepo.find({ where: { idCampania: In(ids) } }),
     ]);
@@ -209,9 +221,25 @@ export class CampaniasService {
     // dólar venta, igual que en el detalle (si falla, 1 = sin conversión).
     const dolarInsumo = await this.obtenerDolarVenta();
 
-    return cabeceras.map<CampaniaListItem>((c) => {
+    const estadosValidos: EstadoProduccion[] = [
+      "pre-siembra",
+      "vegetativo",
+      "floracion",
+      "cosechado",
+    ];
+    const estadosFiltro = (filters.estados ?? []).filter(
+      (e): e is EstadoProduccion => (estadosValidos as string[]).includes(e),
+    );
+
+    const items = cabeceras.map((c) => {
       const supSembrada = c.supSembrada != null ? Number(c.supSembrada) : 0;
       const supCosechada = c.supCosechada != null ? Number(c.supCosechada) : 0;
+      const laboresCampania = lMap.get(c.id) ?? [];
+      const { fecha: fechaSiembra } = this.resolverFechaSiembra(
+        laboresCampania,
+        c.fechaSiembra,
+      );
+      const estado = estadoProduccion(fechaSiembra, c.supCosechada);
       const r = calcularResultados(
         {
           supSembrada,
@@ -225,7 +253,7 @@ export class CampaniasService {
           alquilerQqHa: c.alquilerQqHa != null ? Number(c.alquilerQqHa) : 0,
           alquilerPrecioXQq:
             c.alquilerPrecioXQq != null ? Number(c.alquilerPrecioXQq) : null,
-          labores: lMap.get(c.id) ?? [],
+          labores: laboresCampania,
           insumos: iMap.get(c.id) ?? [],
           costos: cMap.get(c.id) ?? [],
         },
@@ -243,9 +271,14 @@ export class CampaniasService {
         lote: c.lote,
         cultivo: c.cultivo,
         variedad: c.variedad,
+        fechaSiembra,
+        estado,
         totales: { ...r, supSembrada, supCosechada },
       };
     });
+    return estadosFiltro.length > 0
+      ? items.filter((i) => estadosFiltro.includes(i.estado))
+      : items;
   }
 
   // ---------------------------------------------------------------------------
@@ -294,9 +327,11 @@ export class CampaniasService {
       ...campania,
       fechaSiembra: fecha,
       // Manual crudo: la UI lo conserva como valor editable y muestra la
-      // efectiva (labor o manual) de forma optimista.
+      // efectiva (labor o manual) de forma optimista. El estado usa la fecha
+      // efectiva.
       fechaSiembraManual: campania.fechaSiembra,
       fechaSiembraOrigen: origen,
+      estado: estadoProduccion(fecha, campania.supCosechada),
       labores,
       insumos,
       costos,

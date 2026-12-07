@@ -43,6 +43,8 @@ export interface PrescripcionListItem {
   labor: Labor | null;
   insumoCount: number;
   lotesCount: number;
+  /** Campos/lotes de todas las producciones abarcadas (para búsqueda). */
+  lotesExtra: { campo: string | null; lote: string }[];
   numero: number;
   numEmpresa: number;
   numAnio: number;
@@ -96,11 +98,29 @@ export class PrescripcionesService {
         ? filters.empresaIds
         : filters.empresaIds.filter((id) => userEmpresas.includes(id));
       if (ids.length === 0) return [];
-      qb.andWhere("lote.id_empresa IN (:...empresaIds)", { empresaIds: ids });
+      // Vale tanto si participa la producción principal como cualquier otro
+      // lote de la prescripción (multi-lote).
+      qb.andWhere(
+        `(lote.id_empresa IN (:...empresaIds) OR EXISTS (
+           SELECT 1 FROM prescripcion_campania pc2
+           JOIN campania c2 ON c2.id = pc2.id_campania
+           JOIN lote l2 ON l2.id = c2.id_lote
+           WHERE pc2.id_prescripcion = p.id AND l2.id_empresa IN (:...empresaIdsSec)
+         ))`,
+        { empresaIds: ids, empresaIdsSec: ids },
+      );
     } else if (filters.empresaId) {
       const id = Number(filters.empresaId);
       if (!isAdmin && !userEmpresas.includes(id)) return [];
-      qb.andWhere("lote.id_empresa = :empresaId", { empresaId: id });
+      qb.andWhere(
+        `(lote.id_empresa = :empresaId OR EXISTS (
+           SELECT 1 FROM prescripcion_campania pc2
+           JOIN campania c2 ON c2.id = pc2.id_campania
+           JOIN lote l2 ON l2.id = c2.id_lote
+           WHERE pc2.id_prescripcion = p.id AND l2.id_empresa = :empresaIdSec
+         ))`,
+        { empresaId: id, empresaIdSec: id },
+      );
     } else if (!isAdmin) {
       if (userEmpresas.length === 0) return [];
       qb.andWhere("lote.id_empresa IN (:...ids)", { ids: userEmpresas });
@@ -116,28 +136,59 @@ export class PrescripcionesService {
       );
     }
     if (filters.campanias && filters.campanias.length > 0) {
-      qb.andWhere("campania.campania IN (:...campanias)", {
-        campanias: filters.campanias,
-      });
+      // Período de la producción principal o de cualquier otro lote.
+      qb.andWhere(
+        `(campania.campania IN (:...campanias) OR EXISTS (
+           SELECT 1 FROM prescripcion_campania pc2
+           JOIN campania c2 ON c2.id = pc2.id_campania
+           WHERE pc2.id_prescripcion = p.id AND c2.campania IN (:...campaniasSec)
+         ))`,
+        { campanias: filters.campanias, campaniasSec: filters.campanias },
+      );
     }
     if (filters.idCampo && filters.idCampo.length > 0) {
       const sinCampo = filters.idCampo.includes(0);
       const campos = filters.idCampo.filter((n) => n !== 0);
       if (campos.length === 0) {
-        qb.andWhere("lote.id_campo IS NULL");
+        qb.andWhere(
+          `(lote.id_campo IS NULL OR EXISTS (
+             SELECT 1 FROM prescripcion_campania pc2
+             JOIN campania c2 ON c2.id = pc2.id_campania
+             JOIN lote l2 ON l2.id = c2.id_lote
+             WHERE pc2.id_prescripcion = p.id AND l2.id_campo IS NULL
+           ))`,
+        );
       } else if (sinCampo) {
         qb.andWhere(
-          "(lote.id_campo IN (:...campos) OR lote.id_campo IS NULL)",
-          { campos },
+          `((lote.id_campo IN (:...campos) OR lote.id_campo IS NULL) OR EXISTS (
+             SELECT 1 FROM prescripcion_campania pc2
+             JOIN campania c2 ON c2.id = pc2.id_campania
+             JOIN lote l2 ON l2.id = c2.id_lote
+             WHERE pc2.id_prescripcion = p.id AND (l2.id_campo IN (:...camposSec) OR l2.id_campo IS NULL)
+           ))`,
+          { campos, camposSec: campos },
         );
       } else {
-        qb.andWhere("lote.id_campo IN (:...campos)", { campos });
+        qb.andWhere(
+          `(lote.id_campo IN (:...campos) OR EXISTS (
+             SELECT 1 FROM prescripcion_campania pc2
+             JOIN campania c2 ON c2.id = pc2.id_campania
+             JOIN lote l2 ON l2.id = c2.id_lote
+             WHERE pc2.id_prescripcion = p.id AND l2.id_campo IN (:...camposSec)
+           ))`,
+          { campos, camposSec: campos },
+        );
       }
     }
     if (filters.idLote && filters.idLote.length > 0) {
-      qb.andWhere("campania.id_lote IN (:...idLote)", {
-        idLote: filters.idLote,
-      });
+      qb.andWhere(
+        `(campania.id_lote IN (:...idLote) OR EXISTS (
+           SELECT 1 FROM prescripcion_campania pc2
+           JOIN campania c2 ON c2.id = pc2.id_campania
+           WHERE pc2.id_prescripcion = p.id AND c2.id_lote IN (:...idLoteSec)
+         ))`,
+        { idLote: filters.idLote, idLoteSec: filters.idLote },
+      );
     }
     if (filters.idLabor && filters.idLabor.length > 0) {
       qb.andWhere("p.id_labor IN (:...idLabor)", { idLabor: filters.idLabor });
@@ -171,6 +222,29 @@ export class PrescripcionesService {
         .getRawMany<{ id_prescripcion: number; cnt: string }>(),
     ]);
 
+    // Nombres de campo/lote de todas las producciones abarcadas (para que el
+    // buscador del listado matchee también los lotes secundarios).
+    const pcs = await this.prescripcionCampaniaRepo.find({
+      where: { idPrescripcion: In(ids) },
+      relations: { campania: { lote: { campo: true } } },
+    });
+    const extrasByPrescripcion = new Map<
+      number,
+      { campo: string | null; lote: string }[]
+    >();
+    for (const pc of pcs) {
+      const lote = pc.campania?.lote;
+      const entry = {
+        campo: lote?.campo?.nombre ?? null,
+        lote:
+          lote?.descripcion?.trim() ||
+          (lote ? `Lote #${lote.id}` : `Campaña #${pc.idCampania}`),
+      };
+      const arr = extrasByPrescripcion.get(pc.idPrescripcion) ?? [];
+      arr.push(entry);
+      extrasByPrescripcion.set(pc.idPrescripcion, arr);
+    }
+
     const countByPrescripcion = new Map<number, number>();
     for (const row of insumos) {
       countByPrescripcion.set(Number(row.id_prescripcion), Number(row.cnt));
@@ -191,6 +265,7 @@ export class PrescripcionesService {
       labor: p.labor ?? null,
       insumoCount: countByPrescripcion.get(p.id) ?? 0,
       lotesCount: lotesByPrescripcion.get(p.id) ?? 0,
+      lotesExtra: extrasByPrescripcion.get(p.id) ?? [],
       numero: p.numero,
       numEmpresa: p.numEmpresa,
       numAnio: p.numAnio,

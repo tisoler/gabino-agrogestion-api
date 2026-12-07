@@ -107,6 +107,12 @@ export class CampaniasController {
     description: "IDs de lotes separados por coma",
   })
   @ApiQuery({
+    name: "estados",
+    required: false,
+    description:
+      "Estados separados por coma (pre-siembra, vegetativo, floracion, cosechado)",
+  })
+  @ApiQuery({
     name: "tieneSeguro",
     required: false,
     description: "true = con seguro gestionado, false = sin seguro",
@@ -121,6 +127,7 @@ export class CampaniasController {
     @Query("idVariedad") idVariedad?: string,
     @Query("idLote") idLote?: string,
     @Query("tieneSeguro") tieneSeguro?: string,
+    @Query("estados") estados?: string,
   ) {
     const parseIds = (s?: string): number[] | undefined =>
       s
@@ -147,6 +154,12 @@ export class CampaniasController {
       idCultivo: parseIds(idCultivo),
       idVariedad: parseIds(idVariedad),
       idLote: parseIds(idLote),
+      estados: estados
+        ? estados
+            .split(",")
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean)
+        : undefined,
       tieneSeguro:
         tieneSeguro === "true" || tieneSeguro === "1"
           ? true
