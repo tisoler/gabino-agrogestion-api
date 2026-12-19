@@ -36,6 +36,7 @@ import {
   GuardarSegurosDto,
 } from "./dto/seguros.dto";
 import { SpacesService } from "../spaces/spaces.service";
+import { GuardarSeguroProduccionDto } from "./dto/guardar-seguro-produccion.dto";
 import { CotizacionesService } from "../cotizaciones/cotizaciones.service";
 import {
   CreateCampaniaDetalleCostoDto,
@@ -199,6 +200,43 @@ export class CampaniasController {
   async segurosGuardar(@Body() dto: GuardarSegurosDto, @Request() req) {
     const { campanias } = await this.service.guardarSegurosDatos(dto, req.user);
     return campanias;
+  }
+
+  @Post(":id/seguro/guardar")
+  @Permissions("escritura:campania")
+  @ApiOperation({
+    summary:
+      "Guarda el seguro de la producción y genera/actualiza la fila de costos 'Seguro'",
+  })
+  guardarSeguroProduccion(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: GuardarSeguroProduccionDto,
+    @Request() req,
+  ) {
+    return this.service.guardarSeguro(id, dto, req.user);
+  }
+
+  @Patch(":id/seguro")
+  @Permissions("escritura:campania")
+  @ApiOperation({ summary: "Actualizar el seguro de la producción" })
+  actualizarSeguroProduccion(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: GuardarSeguroProduccionDto,
+    @Request() req,
+  ) {
+    return this.service.actualizarSeguro(id, dto, req.user);
+  }
+
+  @Delete(":id/seguro")
+  @Permissions("escritura:campania")
+  @ApiOperation({
+    summary: "Limpiar el seguro de la producción (borra su fila de costos)",
+  })
+  limpiarSeguroProduccion(
+    @Param("id", ParseIntPipe) id: number,
+    @Request() req,
+  ) {
+    return this.service.limpiarSeguro(id, req.user);
   }
 
   @Post("seguros/descargar")

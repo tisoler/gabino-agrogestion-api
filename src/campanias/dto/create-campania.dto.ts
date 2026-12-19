@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import {
+  IsIn,
   IsInt,
   IsNumber,
   IsOptional,
@@ -108,4 +109,24 @@ export class CreateCampaniaDto {
   @Type(() => Number)
   @IsNumber()
   qqAsegurados?: number;
+
+  @ApiPropertyOptional({
+    description: "Tipo de cálculo del seguro: prima | costo_ha | kg_ha",
+    enum: ["prima", "costo_ha", "kg_ha"],
+  })
+  @IsOptional()
+  @IsIn(["prima", "costo_ha", "kg_ha"])
+  seguroTipo?: "prima" | "costo_ha" | "kg_ha";
+
+  @ApiPropertyOptional({ description: "Valor ingresado del seguro" })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  seguroValor?: number;
+
+  @ApiPropertyOptional({ description: "Fila de costos generada por el seguro" })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  idImporteSeguro?: number;
 }

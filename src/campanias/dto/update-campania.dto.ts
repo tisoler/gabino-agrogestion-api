@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import {
+  IsIn,
   IsInt,
   IsNumber,
   IsOptional,
@@ -98,4 +99,21 @@ export class UpdateCampaniaDto {
   @Type(() => Number)
   @IsNumber()
   qqAsegurados?: number | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsIn(["prima", "costo_ha", "kg_ha"])
+  seguroTipo?: "prima" | "costo_ha" | "kg_ha" | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  seguroValor?: number | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  idImporteSeguro?: number | null;
 }

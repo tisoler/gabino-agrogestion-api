@@ -142,6 +142,26 @@ export class Campania {
   })
   qqAsegurados: number | null;
 
+  /**
+   * Tipo de cálculo del seguro: prima (%), costo_ha ($/ha directo) o kg_ha
+   * (kg/ha × precio). Solo se carga uno; derivado en el guardado.
+   */
+  @Column({ name: "seguro_tipo", type: "varchar", length: 20, nullable: true })
+  seguroTipo: string | null;
+
+  /** Valor ingresado del seguro según `seguro_tipo`. */
+  @Column("decimal", {
+    name: "seguro_valor",
+    precision: 14,
+    scale: 4,
+    nullable: true,
+  })
+  seguroValor: number | null;
+
+  /** Fila de costos varios generada por el seguro ("Seguro" global). */
+  @Column({ name: "id_importe_seguro", type: "int", nullable: true })
+  idImporteSeguro: number | null;
+
   @Column("decimal", {
     name: "comercializacion_pct",
     precision: 7,

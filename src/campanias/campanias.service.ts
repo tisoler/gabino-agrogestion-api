@@ -392,6 +392,9 @@ export class CampaniasService {
           fechaSiembra: dto.fechaSiembra ?? null,
           idAseguradora: dto.idAseguradora ?? null,
           qqAsegurados: dto.qqAsegurados ?? null,
+          seguroTipo: dto.seguroTipo ?? null,
+          seguroValor: dto.seguroValor ?? null,
+          idImporteSeguro: dto.idImporteSeguro ?? null,
           comercializacionPct: dto.comercializacionPct ?? null,
           cosechaXHa: dto.cosechaXHa ?? null,
           numEmpresa,
@@ -671,6 +674,144 @@ export class CampaniasService {
       await this.campaniaRepo.save(c);
     }
     return { campanias, aseguradora };
+  }
+
+  private async obtenerCostoSeguroGlobal(): Promise<number> {
+    const costo = await this.costoRepo.findOne({
+      where: { nombre: "Seguro", idEmpresa: null, uidPropietario: null },
+    });
+    if (!costo) {
+      throw new BadRequestException(
+        'Falta el costo global "Seguro". Crealo en la pantalla de Costos antes de guardar el seguro.',
+      );
+    }
+    return costo.id;
+  }
+
+  private calcularImporteSeguro(
+    tipo: string,
+    valor: number | null,
+    campania: Campania,
+    precioVentaQq: number | null,
+  ): number {
+    if (valor == null || valor === 0) return 0;
+    if (tipo === "costo_ha") return valor;
+    if (tipo === "prima") {
+      const qq =
+        campania.qqAsegurados != null ? Number(campania.qqAsegurados) : 0;
+      if (!precioVentaQq || precioVentaQq <= 0) return 0;
+      return qq * precioVentaQq * (valor / 100);
+    }
+    // kg_ha: kg/ha * precio $/qq con 100 kg por quintal (como pediste)
+    if (!precioVentaQq || precioVentaQq <= 0) return 0;
+    return (valor / 100) * precioVentaQq;
+  }
+
+  guardarSeguroProduccion(
+    campania: Campania,
+    tipo: string | null,
+    valor: number | null,
+  ) {
+    const v = valor ?? null;
+    campania.seguroTipo = tipo && v != null ? tipo : null;
+    campania.seguroValor = v;
+  }
+
+  async guardarSeguro(
+    campaniaId: number,
+    dto: {
+      tipo?: string | null;
+      valor?: number | null;
+      idAseguradora?: number | null;
+      qqAsegurados?: number | null;
+    },
+    user: any,
+  ) {
+    const campania = await this.campaniaOrThrow(campaniaId, user);
+    const tipo = dto.tipo ?? null;
+    const valor = dto.valor ?? null;
+    if (tipo != null && !["prima", "costo_ha", "kg_ha"].includes(tipo)) {
+      throw new BadRequestException("Tipo de seguro inválido");
+    }
+    if (valor != null && (!Number.isFinite(valor) || valor < 0)) {
+      throw new BadRequestException("Valor del seguro inválido");
+    }
+    if (dto.idAseguradora !== undefined && dto.idAseguradora !== null) {
+      await this.assertAseguradora(Number(dto.idAseguradora));
+      campania.idAseguradora = Number(dto.idAseguradora);
+    }
+    if (dto.qqAsegurados !== undefined) {
+      const qq = dto.qqAsegurados == null ? null : Number(dto.qqAsegurados);
+      if (qq !== null && (!Number.isFinite(qq) || qq < 0)) {
+        throw new BadRequestException("QQ asegurados inválido");
+      }
+      campania.qqAsegurados = qq;
+    }
+
+    const precioVentaQq =
+      campania.precioXQq != null && Number(campania.precioXQq) > 0
+        ? Number(campania.precioXQq)
+        : null;
+    const importe = this.calcularImporteSeguro(
+      tipo ?? "",
+      valor,
+      campania,
+      precioVentaQq,
+    );
+
+    // Crear/actualizar la fila de costos varios "Seguro" (global).
+    if (tipo != null && valor != null) {
+      const idCostoSeguro = await this.obtenerCostoSeguroGlobal();
+      let detalle =
+        campania.idImporteSeguro != null
+          ? await this.campaniaCostoRepo.findOne({
+              where: { id: campania.idImporteSeguro, idCampania: campaniaId },
+            })
+          : null;
+      if (!detalle) {
+        detalle = this.campaniaCostoRepo.create({
+          idCampania: campaniaId,
+          idCosto: idCostoSeguro,
+          unidadesHa: 1,
+          costoUnidad: importe,
+        });
+        detalle = await this.campaniaCostoRepo.save(detalle);
+      } else {
+        detalle.idCosto = idCostoSeguro;
+        detalle.unidadesHa = 1;
+        detalle.costoUnidad = importe;
+        detalle = await this.campaniaCostoRepo.save(detalle);
+      }
+      campania.idImporteSeguro = detalle.id;
+    }
+
+    this.guardarSeguroProduccion(campania, tipo, valor);
+    await this.campaniaRepo.save(campania);
+    const costos = await this.campaniaCostoRepo.find({
+      where: { idCampania: campaniaId },
+      order: { id: "ASC" },
+    });
+    return { campania, costos };
+  }
+
+  async actualizarSeguro(campaniaId: number, dto: any, user: any) {
+    return this.guardarSeguro(campaniaId, dto, user);
+  }
+
+  async limpiarSeguro(campaniaId: number, user: any) {
+    const campania = await this.campaniaOrThrow(campaniaId, user);
+    if (campania.idImporteSeguro != null) {
+      await this.campaniaCostoRepo.delete(campania.idImporteSeguro);
+    }
+    campania.seguroTipo = null;
+    campania.seguroValor = null;
+    campania.idImporteSeguro = null;
+    await this.campaniaRepo.save(campania);
+    const costos = await this.campaniaCostoRepo.find({
+      where: { idCampania: campaniaId },
+      order: { id: "ASC" },
+    });
+    return { campania, costos };
   }
 
   async remove(id: number, user: any) {
