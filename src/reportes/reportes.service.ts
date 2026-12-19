@@ -14,6 +14,7 @@ import { Campania } from "../entities/campania.entity";
 import { Roles } from "../constantes";
 import { calcularResultados } from "../campanias/campanias.calculos";
 import { CotizacionesService } from "../cotizaciones/cotizaciones.service";
+import { PizarraService } from "../facturacion/pizarra.service";
 import { CreateReporteDto, ReporteFilaDto } from "./dto/create-reporte.dto";
 
 export interface ResumenFilaCalculada {
@@ -52,6 +53,8 @@ export interface ReporteCalculado {
   tipoCosecha: TipoCosecha | null;
   asesoramientoPorcentaje: number | null;
   aplicaIva: boolean;
+  /** Snapshot del precio Soja ($/qq) para el EQ Soja (resumen). */
+  precioSojaQq: number | null;
   filas: (ResumenFilaCalculada | DetalleFilaCalculada)[];
   totales:
     | {
@@ -59,6 +62,8 @@ export interface ReporteCalculado {
         margenBrutoTotal: number;
         margenBrutoMedioHa: number;
         eqSoja: number | null;
+        /** Precio vigente en pizarra ($/qq), para refrescar (resumen). */
+        pizarraSojaQq: number | null;
       }
     | {
         totalSinIva: number;
@@ -117,6 +122,7 @@ export class ReportesService {
     @InjectRepository(Lote) private loteRepo: Repository<Lote>,
     @InjectRepository(Campania) private campaniaRepo: Repository<Campania>,
     private cotizaciones: CotizacionesService,
+    private pizarra: PizarraService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -206,6 +212,9 @@ export class ReportesService {
     reporte.tipoCosecha = normalizado.tipoCosecha;
     reporte.asesoramientoPorcentaje = normalizado.asesoramientoPorcentaje;
     reporte.aplicaIva = normalizado.aplicaIva;
+    // El snapshot se preserva salvo que el editor indique lo contrario
+    // (campo presente y numero): refrescar o editar a mano viene en el DTO.
+    if (dto.precioSojaQq != null) reporte.precioSojaQq = dto.precioSojaQq;
 
     await this.filaRepo.delete({ idReporte: id });
     reporte.filas = dto.filas.map((f) => this.filaDesdeDto(f));
@@ -334,6 +343,68 @@ export class ReportesService {
     );
   }
 
+  private async precioSojaPizarraQq(): Promise<number | null> {
+    try {
+      const mapa = await this.pizarra.getMapaPrecios();
+      const so = mapa.get("soja");
+      return so?.precioArs != null && so.precioArs > 0
+        ? so.precioArs / 10
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async resolverPrecioSoja(
+    reporte: Reporte,
+    primerGruesaPrecio: number | null,
+  ): Promise<number | null> {
+    if (reporte.precioSojaQq != null) return Number(reporte.precioSojaQq);
+    const dePizarra = await this.precioSojaPizarraQq();
+    const valor = dePizarra ?? primerGruesaPrecio;
+    if (valor != null && valor > 0) {
+      reporte.precioSojaQq = valor;
+      await this.reporteRepo.save(reporte);
+    }
+    return valor;
+  }
+
+  /** Refresca el precio Soja desde la pizarra (si hay) y devuelve el reporte calculado. */
+  async refrescarPrecioSoja(user: any, id: number): Promise<ReporteCalculado> {
+    const reporte = await this.reporteOrThrow(id, user);
+    if (reporte.tipo !== "resumen_campania") {
+      throw new BadRequestException(
+        "El precio Soja solo aplica a reportes de resumen de campaña",
+      );
+    }
+    const dePizarra = await this.precioSojaPizarraQq();
+    if (dePizarra != null) {
+      reporte.precioSojaQq = dePizarra;
+      await this.reporteRepo.save(reporte);
+    }
+    return this.computar(id, user);
+  }
+
+  async updatePrecioSoja(
+    user: any,
+    id: number,
+    dto: { precioSojaQq?: number },
+  ): Promise<ReporteCalculado> {
+    const reporte = await this.reporteOrThrow(id, user);
+    if (reporte.tipo !== "resumen_campania") {
+      throw new BadRequestException(
+        "El precio Soja solo aplica a reportes de resumen de campaña",
+      );
+    }
+    const v = dto.precioSojaQq;
+    if (v == null || !Number.isFinite(v) || v <= 0) {
+      throw new BadRequestException("El precio Soja debe ser mayor a 0");
+    }
+    reporte.precioSojaQq = v;
+    await this.reporteRepo.save(reporte);
+    return this.computar(id, user);
+  }
+
   private async calcularDesde(
     reporte: Reporte,
     empresaNombre: string,
@@ -344,7 +415,7 @@ export class ReportesService {
       const computadas: ResumenFilaCalculada[] = [];
       let superficieTotal = 0;
       let margenTotal = 0;
-      let precioSoja: number | null = null;
+      let precioGruesaRef: number | null = null;
 
       for (const f of filas) {
         const mFina = this.margenDe(f.produccionFina, dolarInsumo);
@@ -357,8 +428,8 @@ export class ReportesService {
 
         superficieTotal += superficie;
         margenTotal += margenLote;
-        if (precioSoja === null && mGruesa?.precioXQq != null)
-          precioSoja = mGruesa.precioXQq;
+        if (precioGruesaRef === null && mGruesa?.precioXQq != null)
+          precioGruesaRef = mGruesa.precioXQq;
 
         computadas.push({
           id: f.id,
@@ -386,6 +457,15 @@ export class ReportesService {
       const margenBrutoMedioHa =
         superficieTotal > 0 ? margenTotal / superficieTotal : 0;
 
+      // EQ Soja: margen medio / precio Soja. El precio fijado en el reporte
+      // manda; si no hay, se fija por primera vez con la pizarra (o la
+      // primera gruesa con precio como fallback) y se persiste.
+      const precioSojaQq = await this.resolverPrecioSoja(
+        reporte,
+        precioGruesaRef,
+      );
+      const pizarraSojaQq = await this.precioSojaPizarraQq();
+
       return {
         id: reporte.id,
         idEmpresa: reporte.idEmpresa,
@@ -395,15 +475,17 @@ export class ReportesService {
         tipoCosecha: null,
         asesoramientoPorcentaje: null,
         aplicaIva: false,
+        precioSojaQq,
         filas: computadas,
         totales: {
           superficieTotal: round2(superficieTotal),
           margenBrutoTotal: round2(margenTotal),
           margenBrutoMedioHa: round2(margenBrutoMedioHa),
           eqSoja:
-            precioSoja && precioSoja > 0
-              ? round2(margenBrutoMedioHa / precioSoja)
+            precioSojaQq && precioSojaQq > 0
+              ? round2(margenBrutoMedioHa / precioSojaQq)
               : null,
+          pizarraSojaQq,
         },
       };
     }
@@ -459,6 +541,7 @@ export class ReportesService {
       tipoCosecha: reporte.tipoCosecha,
       asesoramientoPorcentaje: num(reporte.asesoramientoPorcentaje) || null,
       aplicaIva,
+      precioSojaQq: null,
       filas: computadas,
       totales: {
         totalSinIva: round2(totalSinIva),

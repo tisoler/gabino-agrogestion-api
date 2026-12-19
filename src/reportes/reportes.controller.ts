@@ -19,6 +19,7 @@ import {
 } from "@nestjs/swagger";
 import { ReportesService } from "./reportes.service";
 import { CreateReporteDto } from "./dto/create-reporte.dto";
+import { UpdatePrecioSojaDto } from "./dto/update-precio-soja.dto";
 import { FirebaseGuard } from "../auth/guards/firebase.guard";
 import { PermissionsGuard } from "../auth/guards/permissions.guard";
 import { Permissions } from "../auth/decorators/permissions.decorator";
@@ -82,6 +83,24 @@ export class ReportesController {
     @Request() req,
   ) {
     return this.service.update(req.user, id, dto);
+  }
+
+  @Post(":id/precio-soja/refrescar")
+  @Permissions("escritura:reporte")
+  @ApiOperation({ summary: "Refrescar el precio Soja desde la pizarra" })
+  refrescarPrecioSoja(@Param("id", ParseIntPipe) id: number, @Request() req) {
+    return this.service.refrescarPrecioSoja(req.user, id);
+  }
+
+  @Patch(":id/precio-soja")
+  @Permissions("escritura:reporte")
+  @ApiOperation({ summary: "Editar a mano el precio Soja ($/qq)" })
+  updatePrecioSoja(
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: UpdatePrecioSojaDto,
+    @Request() req,
+  ) {
+    return this.service.updatePrecioSoja(req.user, id, dto);
   }
 
   @Delete(":id")

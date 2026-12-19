@@ -56,6 +56,21 @@ export class Reporte {
   @Column({ name: "aplica_iva", default: false })
   aplicaIva: boolean;
 
+  /**
+   * Precio Soja ($/qq) snapshot para el EQ Soja del resumen. Se fija la
+   * primera vez desde la pizarra (fallbacks: precio de venda de la primera
+   * gruesa con precio) y luego solo cambia al refrescar o editar a mano.
+   * NULL = sin precio definido (EQ Soja queda '—').
+   */
+  @Column({
+    name: "precio_soja_qq",
+    type: "decimal",
+    precision: 14,
+    scale: 4,
+    nullable: true,
+  })
+  precioSojaQq: number | null;
+
   @OneToMany(() => ReporteFila, (f) => f.reporte, { cascade: true })
   filas: ReporteFila[];
 

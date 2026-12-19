@@ -10,6 +10,7 @@ import { ReportesController } from "./reportes.controller";
 import { ReportesService } from "./reportes.service";
 import { AuthModule } from "../auth/auth.module";
 import { CotizacionesModule } from "../cotizaciones/cotizaciones.module";
+import { FacturacionModule } from "../facturacion/facturacion.module";
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { CotizacionesModule } from "../cotizaciones/cotizaciones.module";
     ]),
     AuthModule,
     CotizacionesModule,
+    FacturacionModule,
   ],
   controllers: [ReportesController],
   providers: [ReportesService],

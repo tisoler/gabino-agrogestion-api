@@ -65,6 +65,11 @@ export class CreateReporteDto {
   @IsBoolean()
   aplicaIva?: boolean;
 
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  precioSojaQq?: number | null;
+
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => ReporteFilaDto)
