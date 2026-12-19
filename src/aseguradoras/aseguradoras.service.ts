@@ -1,29 +1,86 @@
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { QueryFailedError, Repository } from "typeorm";
 import { Aseguradora } from "../entities/aseguradora.entity";
 import { CreateAseguradoraDto } from "./dto/create-aseguradora.dto";
 import { UpdateAseguradoraDto } from "./dto/update-aseguradora.dto";
-import { Roles } from "src/constantes";
-import { translateUniqueViolation } from "../utils/nombre";
+import { FirestoreCacheService } from "../cache/firestore-cache.service";
+import {
+  aplicarVisibilidadAlcance,
+  exigirEdicionAlcance,
+  resolverAlcanceCambio,
+  resolverAlcanceCreate,
+} from "../utils/alcance";
+import { assertNombreUnico } from "../utils/nombre";
 
 @Injectable()
 export class AseguradorasService {
   constructor(
     @InjectRepository(Aseguradora)
     private aseguradoraRepo: Repository<Aseguradora>,
+    private cache: FirestoreCacheService,
   ) {}
 
-  findAll(soloActivas = false) {
-    return this.aseguradoraRepo.find({
-      where: soloActivas ? { activo: true } : undefined,
-      order: { nombre: "ASC" },
-    });
+  private userEmpresas(user: any): number[] {
+    return (user.idEmpresas || []).map((e: any) => Number(e));
+  }
+
+  /**
+   * Lista visibles por alcance para el usuario. Con empresa de contexto
+   * (planillas de producción): globales + de la empresa + del asesor que
+   * asesora esa empresa + propios del asesor. Sin contexto: globales +
+   * propios (empresa/asesor) — incluye los propios del asesor/productor.
+   */
+  async findAll(
+    user: any,
+    opts: {
+      soloActivas?: boolean;
+      currentEmpresaId?: number;
+      scope?: string;
+      uidAsesor?: string;
+    } = {},
+  ) {
+    const qb = this.aseguradoraRepo
+      .createQueryBuilder("aseguradora")
+      .leftJoinAndSelect("aseguradora.empresa", "empresa");
+    if (opts.soloActivas) qb.andWhere("aseguradora.activo = true");
+
+    if (opts.scope === "global") {
+      qb.andWhere(
+        "aseguradora.id_empresa IS NULL AND aseguradora.uid_propietario IS NULL",
+      );
+    } else if (opts.scope === "empresa") {
+      if (opts.currentEmpresaId) {
+        qb.andWhere("aseguradora.id_empresa = :eid", {
+          eid: opts.currentEmpresaId,
+        });
+      } else {
+        qb.andWhere("1 = 0");
+      }
+    } else if (opts.scope === "asesor") {
+      qb.andWhere("aseguradora.uid_propietario IS NOT NULL");
+      if (opts.uidAsesor) {
+        qb.andWhere("aseguradora.uid_propietario = :uidA", {
+          uidA: opts.uidAsesor,
+        });
+      }
+    } else {
+      await aplicarVisibilidadAlcance({
+        qb,
+        alias: "aseguradora",
+        user,
+        ids: this.userEmpresas(user),
+        currentEmpresaId: opts.currentEmpresaId,
+        cache: this.cache,
+      });
+    }
+
+    qb.orderBy("aseguradora.nombre", "ASC");
+    return qb.getMany();
   }
 
   async findOne(id: number) {
@@ -33,41 +90,96 @@ export class AseguradorasService {
     return aseguradora;
   }
 
-  private assertCanManage(user: any) {
-    const roles: string[] = user.roles || [];
-    if (!roles.includes(Roles.SYS_ADMIN)) {
-      throw new ForbiddenException(
-        "Solo sys-admin puede administrar empresas de seguros",
-      );
-    }
-  }
-
-  async create(dto: CreateAseguradoraDto, user: any) {
-    this.assertCanManage(user);
+  async create(
+    dto: CreateAseguradoraDto,
+    user: any,
+    currentEmpresaId?: number,
+  ) {
     const nombre = (dto.nombre ?? "").trim();
     if (!nombre) throw new BadRequestException("El nombre es obligatorio");
+
+    const scope = await resolverAlcanceCreate({
+      alcance: dto.alcance ?? "empresa",
+      uidAsesor: dto.uidAsesor,
+      idEmpresa: dto.idEmpresa,
+      currentEmpresaId,
+      user,
+      cache: this.cache,
+    });
+    await assertNombreUnico(
+      this.aseguradoraRepo,
+      nombre,
+      scope.idEmpresa,
+      undefined,
+      scope.uidPropietario,
+    );
+
+    const aseguradora = this.aseguradoraRepo.create({
+      nombre,
+      uidPropietario: scope.uidPropietario,
+      idEmpresa: scope.idEmpresa,
+    });
     try {
-      return await this.aseguradoraRepo.save(
-        this.aseguradoraRepo.create({ nombre }),
-      );
+      return await this.aseguradoraRepo.save(aseguradora);
     } catch (e) {
-      translateUniqueViolation(e, "empresa de seguros");
+      if (e instanceof QueryFailedError && (e as any).code === "23505") {
+        throw new BadRequestException(
+          `Ya existe una empresa de seguros con el nombre "${nombre}" en este ámbito.`,
+        );
+      }
+      throw e;
     }
   }
 
   async update(id: number, dto: UpdateAseguradoraDto, user: any) {
     const aseguradora = await this.findOne(id);
-    this.assertCanManage(user);
+    exigirEdicionAlcance(
+      aseguradora,
+      user,
+      this.userEmpresas(user),
+      "empresa de seguros",
+    );
+
     if (dto.nombre !== undefined) {
       const nombre = dto.nombre.trim();
       if (!nombre) throw new BadRequestException("El nombre es obligatorio");
       aseguradora.nombre = nombre;
     }
     if (dto.activo !== undefined) aseguradora.activo = dto.activo;
+
+    const cambio = await resolverAlcanceCambio({
+      alcance: dto.alcance,
+      uidAsesor: dto.uidAsesor,
+      idEmpresa: dto.idEmpresa,
+      actual: {
+        uidPropietario: aseguradora.uidPropietario,
+        idEmpresa: aseguradora.idEmpresa,
+      },
+      user,
+      cache: this.cache,
+    });
+    if (cambio) {
+      aseguradora.uidPropietario = cambio.uidPropietario;
+      aseguradora.idEmpresa = cambio.idEmpresa;
+    }
+
+    await assertNombreUnico(
+      this.aseguradoraRepo,
+      aseguradora.nombre,
+      aseguradora.idEmpresa,
+      id,
+      aseguradora.uidPropietario,
+    );
+
     try {
       return await this.aseguradoraRepo.save(aseguradora);
     } catch (e) {
-      translateUniqueViolation(e, "empresa de seguros");
+      if (e instanceof QueryFailedError && (e as any).code === "23505") {
+        throw new BadRequestException(
+          `Ya existe una empresa de seguros con el nombre "${aseguradora.nombre}" en este ámbito.`,
+        );
+      }
+      throw e;
     }
   }
 }

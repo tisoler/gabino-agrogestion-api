@@ -10,7 +10,12 @@ import {
   Request,
   UseGuards,
 } from "@nestjs/common";
-import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+} from "@nestjs/swagger";
 import { AseguradorasService } from "./aseguradoras.service";
 import { CreateAseguradoraDto } from "./dto/create-aseguradora.dto";
 import { UpdateAseguradoraDto } from "./dto/update-aseguradora.dto";
@@ -26,17 +31,52 @@ export class AseguradorasController {
   constructor(private readonly service: AseguradorasService) {}
 
   @Post()
-  @Permissions("escritura:campania")
-  @ApiOperation({ summary: "Crear una empresa de seguros (sys-admin)" })
+  @Permissions("escritura:costo")
+  @ApiOperation({
+    summary: "Crear una empresa de seguros (global/asesor/empresa)",
+  })
   create(@Body() dto: CreateAseguradoraDto, @Request() req) {
-    return this.service.create(dto, req.user);
+    return this.service.create(dto, req.user, req.user?.currentEmpresaId);
   }
 
   @Get()
+  @Permissions("lectura:costo")
+  @ApiOperation({ summary: "Listar aseguradoras del catálogo (admin/asesor)" })
+  @ApiQuery({ name: "soloActivas", required: false })
+  @ApiQuery({ name: "currentEmpresaId", required: false, type: Number })
+  @ApiQuery({
+    name: "scope",
+    required: false,
+    description: "global | asesor | empresa (catálogo)",
+  })
+  @ApiQuery({ name: "uidAsesor", required: false })
+  findAll(
+    @Request() req,
+    @Query("soloActivas") soloActivas?: string,
+    @Query("currentEmpresaId") currentEmpresaId?: string,
+    @Query("scope") scope?: string,
+    @Query("uidAsesor") uidAsesor?: string,
+  ) {
+    return this.service.findAll(req.user, {
+      soloActivas: soloActivas === "true" || soloActivas === "1",
+      currentEmpresaId: currentEmpresaId ? Number(currentEmpresaId) : undefined,
+      scope,
+      uidAsesor,
+    });
+  }
+
+  @Get("opciones")
   @Permissions("lectura:campania")
-  @ApiOperation({ summary: "Listar empresas de seguros" })
-  findAll(@Query("soloActivas") soloActivas?: string) {
-    return this.service.findAll(soloActivas === "true" || soloActivas === "1");
+  @ApiOperation({ summary: "Opciones de aseguradora para producir/planilla" })
+  findOpciones(
+    @Request() req,
+    @Query("soloActivas") soloActivas?: string,
+    @Query("currentEmpresaId") currentEmpresaId?: string,
+  ) {
+    return this.service.findAll(req.user, {
+      soloActivas: soloActivas === "true" || soloActivas === "1",
+      currentEmpresaId: currentEmpresaId ? Number(currentEmpresaId) : undefined,
+    });
   }
 
   @Get(":id")
@@ -47,9 +87,9 @@ export class AseguradorasController {
   }
 
   @Patch(":id")
-  @Permissions("escritura:campania")
+  @Permissions("escritura:costo")
   @ApiOperation({
-    summary: "Actualizar una empresa de seguros (sys-admin: nombre, activo)",
+    summary: "Actualizar una empresa de seguros (nombre, activo, alcance)",
   })
   update(
     @Param("id", ParseIntPipe) id: number,

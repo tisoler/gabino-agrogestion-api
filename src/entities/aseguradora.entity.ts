@@ -4,19 +4,44 @@ import {
   PrimaryGeneratedColumn,
   CreateDateColumn,
   UpdateDateColumn,
+  ManyToOne,
+  JoinColumn,
 } from "typeorm";
+import { Empresa } from "./empresa.entity";
 
 /**
  * Empresa de seguros para las planillas de granizo (ej: La Dulce, La Segunda).
- * Catálogo global administrado por sys-admin.
+ * Alcance triple (como labor/insumo/costo):
+ *  - global: uid NULL + empresa NULL (sys-admin).
+ *  - asesor: uid seteado + empresa NULL (todos sus productores).
+ *  - empresa: uid NULL + empresa seteada (ese productor).
  */
 @Entity("aseguradora")
 export class Aseguradora {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column({ unique: true, length: 200 })
+  @Column({ length: 200 })
   nombre: string;
+
+  @Column({ name: "id_empresa", nullable: true })
+  idEmpresa: number | null;
+
+  @ManyToOne(() => Empresa, { nullable: true })
+  @JoinColumn({ name: "id_empresa" })
+  empresa: Empresa | null;
+
+  /**
+   * UID de Firebase del asesor dueño (alcance "todos sus productores").
+   * NULL + id_empresa NULL = global; NULL + id_empresa = de esa empresa.
+   */
+  @Column({
+    name: "uid_propietario",
+    type: "varchar",
+    length: 128,
+    nullable: true,
+  })
+  uidPropietario: string | null;
 
   @Column({ default: true })
   activo: boolean;
