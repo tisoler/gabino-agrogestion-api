@@ -15,6 +15,7 @@ import { Cultivo } from "../entities/cultivo.entity";
 import { Variedad } from "../entities/variedad.entity";
 import { Aseguradora } from "../entities/aseguradora.entity";
 import { CotizacionesService } from "../cotizaciones/cotizaciones.service";
+import { ReportesService } from "../reportes/reportes.service";
 import { CreateCampaniaDto } from "./dto/create-campania.dto";
 import { UpdateCampaniaDto } from "./dto/update-campania.dto";
 import {
@@ -97,6 +98,7 @@ export class CampaniasService {
     private notificaciones: NotificacionesService,
     private cache: FirestoreCacheService,
     private cotizaciones: CotizacionesService,
+    private reportes: ReportesService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -410,12 +412,16 @@ export class CampaniasService {
       },
     );
     await this.notificarNuevaProduccion(saved, lote, user);
+    await this.incluirEnResumenSiPasoACosechado(saved, user, false);
     return saved;
   }
 
   async update(id: number, dto: UpdateCampaniaDto, user: any) {
     const campania = await this.campaniaRepo.findOne({ where: { id } });
     if (!campania) throw new NotFoundException("Campaña no encontrada");
+    const eraCosechado =
+      estadoProduccion(campania.fechaSiembra, campania.supCosechada) ===
+      "cosechado";
     await this.assertCampaniaAcceso(campania, user, "editar");
 
     if (dto.idLote && dto.idLote !== campania.idLote) {
@@ -450,9 +456,48 @@ export class CampaniasService {
 
     Object.assign(campania, dto);
     try {
-      return await this.campaniaRepo.save(campania);
+      const saved = await this.campaniaRepo.save(campania);
+      await this.incluirEnResumenSiPasoACosechado(saved, user, eraCosechado);
+      return saved;
     } catch (e) {
       this.throwProduccionDuplicada(e);
+    }
+  }
+
+  /**
+   * Al pasar a cosechado: incluye la producción en el resumen de su
+   * productor+campaña (creándolo si no existe). Post-commit y best-effort:
+   * si falla, el guardado de la producción no se afecta.
+   */
+  private async incluirEnResumenSiPasoACosechado(
+    campania: Campania,
+    _user: any,
+    eraCosechado: boolean,
+  ) {
+    try {
+      const ahora = estadoProduccion(
+        campania.fechaSiembra,
+        campania.supCosechada,
+      );
+      if (eraCosechado || ahora !== "cosechado" || !campania.activo) return;
+      const conRel = await this.campaniaRepo.findOne({
+        where: { id: campania.id },
+        relations: { lote: true, cultivo: true },
+      });
+      if (!conRel?.activo) return;
+      try {
+        await this.reportes.incluirEnResumenSiCorresponde(conRel);
+      } catch (e) {
+        console.warn("[campanias] No se pudo incluir en resumen:", e);
+      }
+      try {
+        await this.reportes.incluirEnDetalleSiCorresponde(conRel);
+      } catch (e) {
+        console.warn("[campanias] No se pudo incluir en detalle:", e);
+      }
+    } catch (e) {
+      // No debe romper el guardado de la producción.
+      console.warn("[campanias] No se pudo incluir en reportes:", e);
     }
   }
 

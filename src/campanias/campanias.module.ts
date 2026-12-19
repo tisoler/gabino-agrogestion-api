@@ -16,6 +16,7 @@ import { CampaniasService } from "./campanias.service";
 import { AuthModule } from "../auth/auth.module";
 import { NotificacionesModule } from "../notificaciones/notificaciones.module";
 import { CotizacionesModule } from "../cotizaciones/cotizaciones.module";
+import { ReportesModule } from "../reportes/reportes.module";
 import { SpacesService } from "../spaces/spaces.service";
 
 @Module({
@@ -36,6 +37,7 @@ import { SpacesService } from "../spaces/spaces.service";
     AuthModule,
     NotificacionesModule,
     CotizacionesModule,
+    ReportesModule,
   ],
   controllers: [CampaniasController],
   providers: [CampaniasService, SpacesService],

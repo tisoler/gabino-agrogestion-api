@@ -63,8 +63,56 @@ export class ReportesController {
   @Get()
   @Permissions("lectura:reporte")
   @ApiOperation({ summary: "Listar reportes visibles" })
-  findAll(@Request() req) {
-    return this.service.findAll(req.user);
+  @ApiQuery({ name: "empresaId", required: false, type: Number })
+  @ApiQuery({
+    name: "empresaIds",
+    required: false,
+    description: "IDs de productores separados por coma",
+  })
+  @ApiQuery({ name: "campania", required: false, type: String })
+  @ApiQuery({
+    name: "campanias",
+    required: false,
+    description: "Períodos separados por coma (ej: 25/26,26/27)",
+  })
+  @ApiQuery({ name: "tipo", required: false, type: String })
+  @ApiQuery({
+    name: "tipos",
+    required: false,
+    description:
+      "Tipos separados por coma (resumen_campania,detalle_asesoramiento)",
+  })
+  findAll(
+    @Request() req,
+    @Query("empresaId") empresaId?: string,
+    @Query("campania") campania?: string,
+    @Query("empresaIds") empresaIds?: string,
+    @Query("campanias") campanias?: string,
+    @Query("tipo") tipo?: string,
+    @Query("tipos") tipos?: string,
+  ) {
+    const parseIds = (s?: string): number[] | undefined =>
+      s
+        ? s
+            .split(",")
+            .map((n) => Number(n.trim()))
+            .filter((n) => Number.isFinite(n))
+        : undefined;
+    const parseStrings = (s?: string): string[] | undefined =>
+      s
+        ? s
+            .split(",")
+            .map((v) => v.trim())
+            .filter(Boolean)
+        : undefined;
+    return this.service.findAll(req.user, {
+      empresaId: empresaId ? Number(empresaId) : undefined,
+      empresaIds: parseIds(empresaIds),
+      campania: campania || undefined,
+      campanias: parseStrings(campanias),
+      tipo: tipo || undefined,
+      tipos: parseStrings(tipos),
+    });
   }
 
   @Get(":id")

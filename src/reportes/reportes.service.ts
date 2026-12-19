@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { QueryFailedError, Repository } from "typeorm";
 import { Reporte, TipoCosecha, TipoReporte } from "../entities/reporte.entity";
 import { ReporteFila } from "../entities/reporte-fila.entity";
 import { Empresa } from "../entities/empresa.entity";
@@ -130,12 +130,233 @@ export class ReportesService {
   // ---------------------------------------------------------------------------
   async create(user: any, dto: CreateReporteDto): Promise<ReporteCalculado> {
     const { reporte } = await this.validarYNormalizar(dto, user);
+    // Un solo resumen activo por productor + campaña (índice migración 048)
+    // y un solo detalle activo por productor + campaña + tipo (migración 050).
+    if (reporte.tipo === "resumen_campania") {
+      const existente = await this.resumenActivo(
+        reporte.idEmpresa,
+        reporte.campania,
+      );
+      if (existente) {
+        throw new BadRequestException(
+          "Ya existe un resumen de campaña para este productor y campaña. Editá el existente.",
+        );
+      }
+    } else if (reporte.tipoCosecha) {
+      const existente = await this.detalleActivo(
+        reporte.idEmpresa,
+        reporte.campania,
+        reporte.tipoCosecha,
+      );
+      if (existente) {
+        throw new BadRequestException(
+          "Ya existe un detalle de asesoramiento para este productor, campaña y tipo de cosecha. Editá el existente.",
+        );
+      }
+    }
     reporte.filas = dto.filas.map((f) => this.filaDesdeDto(f));
-    const saved = await this.reporteRepo.save(reporte);
-    return this.computar(saved.id, user);
+    try {
+      const saved = await this.reporteRepo.save(reporte);
+      return this.computar(saved.id, user);
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as any).code === "23505") {
+        throw new BadRequestException(
+          reporte.tipo === "resumen_campania"
+            ? "Ya existe un resumen de campaña para este productor y campaña. Editá el existente."
+            : "Ya existe un detalle de asesoramiento para este productor, campaña y tipo de cosecha. Editá el existente.",
+        );
+      }
+      throw e;
+    }
   }
 
-  async findAll(user: any): Promise<
+  private async detalleActivo(
+    idEmpresa: number,
+    campania: string,
+    tipoCosecha: TipoCosecha,
+  ): Promise<Reporte | null> {
+    return this.reporteRepo.findOne({
+      where: {
+        idEmpresa,
+        campania,
+        tipo: "detalle_asesoramiento",
+        tipoCosecha,
+        activo: true,
+      },
+    });
+  }
+
+  private async resumenActivo(
+    idEmpresa: number,
+    campania: string,
+  ): Promise<Reporte | null> {
+    return this.reporteRepo.findOne({
+      where: {
+        idEmpresa,
+        campania,
+        tipo: "resumen_campania",
+        activo: true,
+      },
+    });
+  }
+
+  /**
+   * Al pasar una producción a cosechado: asegura que esté en el resumen de
+   * su productor+campaña (creándolo si no existe). Idempotente: si ya está
+   * referenciada, no hace nada; si el slot fina/gruesa del lote está ocupado
+   * por otra producción, no pisa (lo resuelve el usuario en edición).
+   * Nunca saca una producción del reporte.
+   */
+  async incluirEnResumenSiCorresponde(
+    campania: Campania & {
+      lote?: { idEmpresa: number } | null;
+      cultivo?: { tipoCosecha?: string | null } | null;
+    },
+  ): Promise<void> {
+    const idEmpresa = campania.lote?.idEmpresa;
+    const tipo = campania.cultivo?.tipoCosecha;
+    if (idEmpresa == null || (tipo !== "fina" && tipo !== "gruesa")) return;
+
+    let reporte = await this.resumenActivo(idEmpresa, campania.campania);
+    if (!reporte) {
+      reporte = this.reporteRepo.create({
+        idEmpresa,
+        campania: campania.campania,
+        tipo: "resumen_campania",
+        tipoCosecha: null,
+        asesoramientoPorcentaje: null,
+        aplicaIva: false,
+        activo: true,
+      });
+      try {
+        reporte = await this.reporteRepo.save(reporte);
+      } catch (e) {
+        if (e instanceof QueryFailedError && (e as any).code === "23505") {
+          reporte = await this.resumenActivo(idEmpresa, campania.campania);
+          if (!reporte) throw e;
+        } else {
+          throw e;
+        }
+      }
+    }
+
+    const fila = await this.filaRepo.findOne({
+      where: { idReporte: reporte.id, idLote: campania.idLote },
+    });
+    if (!fila) {
+      await this.filaRepo.save(
+        this.filaRepo.create({
+          idReporte: reporte.id,
+          idLote: campania.idLote,
+          idProduccion: null,
+          idProduccionFina: tipo === "fina" ? campania.id : null,
+          idProduccionGruesa: tipo === "gruesa" ? campania.id : null,
+          porcentajeAsesoramiento: null,
+        }),
+      );
+      return;
+    }
+    if (tipo === "fina") {
+      if (fila.idProduccionFina == null) {
+        fila.idProduccionFina = campania.id;
+        await this.filaRepo.save(fila);
+      }
+    } else if (fila.idProduccionGruesa == null) {
+      fila.idProduccionGruesa = campania.id;
+      await this.filaRepo.save(fila);
+    }
+  }
+
+  /**
+   * Al pasar una producción a cosechado: asegura que esté en el detalle de
+   * asesoramiento de su productor+campaña+tipo (creándolo si no existe, con
+   * el % general por defecto 1,5%). Idempotente: si la fila del lote ya
+   * referencia otra producción, no pisa (lo resuelve el usuario en edición).
+   * Nunca saca una producción del reporte.
+   */
+  async incluirEnDetalleSiCorresponde(
+    campania: Campania & {
+      lote?: { idEmpresa: number } | null;
+      cultivo?: { tipoCosecha?: string | null } | null;
+    },
+  ): Promise<void> {
+    const idEmpresa = campania.lote?.idEmpresa;
+    const tipo = campania.cultivo?.tipoCosecha;
+    if (idEmpresa == null || (tipo !== "fina" && tipo !== "gruesa")) return;
+    const tipoCosecha = tipo as TipoCosecha;
+
+    let reporte = await this.detalleActivo(
+      idEmpresa,
+      campania.campania,
+      tipoCosecha,
+    );
+    if (!reporte) {
+      reporte = this.reporteRepo.create({
+        idEmpresa,
+        campania: campania.campania,
+        tipo: "detalle_asesoramiento",
+        tipoCosecha,
+        asesoramientoPorcentaje: 0.015,
+        aplicaIva: false,
+        activo: true,
+      });
+      try {
+        reporte = await this.reporteRepo.save(reporte);
+      } catch (e) {
+        if (e instanceof QueryFailedError && (e as any).code === "23505") {
+          reporte = await this.detalleActivo(
+            idEmpresa,
+            campania.campania,
+            tipoCosecha,
+          );
+          if (!reporte) throw e;
+        } else {
+          throw e;
+        }
+      }
+    }
+
+    const pctGeneral =
+      reporte.asesoramientoPorcentaje != null
+        ? Number(reporte.asesoramientoPorcentaje)
+        : 0.015;
+
+    const fila = await this.filaRepo.findOne({
+      where: { idReporte: reporte.id, idLote: campania.idLote },
+    });
+    if (!fila) {
+      await this.filaRepo.save(
+        this.filaRepo.create({
+          idReporte: reporte.id,
+          idLote: campania.idLote,
+          idProduccion: campania.id,
+          idProduccionFina: null,
+          idProduccionGruesa: null,
+          porcentajeAsesoramiento: pctGeneral,
+        }),
+      );
+      return;
+    }
+    if (fila.idProduccion == null) {
+      fila.idProduccion = campania.id;
+      if (fila.porcentajeAsesoramiento == null) {
+        fila.porcentajeAsesoramiento = pctGeneral;
+      }
+      await this.filaRepo.save(fila);
+    }
+  }
+
+  async findAll(
+    user: any,
+    filters: {
+      empresaId?: number;
+      empresaIds?: number[];
+      campania?: string;
+      campanias?: string[];
+      tipo?: string;
+      tipos?: string[];
+    } = {},
+  ): Promise<
     Array<{
       id: number;
       idEmpresa: number;
@@ -153,6 +374,22 @@ export class ReportesService {
     const isAdmin = esAdmin(user);
     const userEmpresas = empresasDelUsuario(user);
 
+    // Compatibilidad: empresaId/campania (singular) o empresaIds/campanias.
+    const empresaIdsFiltro = (
+      filters.empresaIds ??
+      (filters.empresaId != null ? [filters.empresaId] : [])
+    ).filter((n) => Number.isFinite(n));
+    const campaniasFiltro = (
+      filters.campanias ?? (filters.campania ? [filters.campania] : [])
+    ).filter(Boolean);
+    const tiposValidos: TipoReporte[] = [
+      "resumen_campania",
+      "detalle_asesoramiento",
+    ];
+    const tiposFiltro = (
+      filters.tipos ?? (filters.tipo ? [filters.tipo] : [])
+    ).filter((t): t is TipoReporte => (tiposValidos as string[]).includes(t));
+
     const qb = this.reporteRepo
       .createQueryBuilder("r")
       .leftJoinAndSelect("r.empresa", "empresa")
@@ -161,7 +398,23 @@ export class ReportesService {
 
     if (!isAdmin) {
       if (userEmpresas.length === 0) return [];
-      qb.andWhere("r.id_empresa IN (:...ids)", { ids: userEmpresas });
+      if (empresaIdsFiltro.length > 0) {
+        const ids = empresaIdsFiltro.filter((id) => userEmpresas.includes(id));
+        if (ids.length === 0) return [];
+        qb.andWhere("r.id_empresa IN (:...ids)", { ids });
+      } else {
+        qb.andWhere("r.id_empresa IN (:...ids)", { ids: userEmpresas });
+      }
+    } else if (empresaIdsFiltro.length > 0) {
+      qb.andWhere("r.id_empresa IN (:...ids)", { ids: empresaIdsFiltro });
+    }
+    if (campaniasFiltro.length > 0) {
+      qb.andWhere("r.campania IN (:...campanias)", {
+        campanias: campaniasFiltro,
+      });
+    }
+    if (tiposFiltro.length > 0) {
+      qb.andWhere("r.tipo IN (:...tipos)", { tipos: tiposFiltro });
     }
 
     const reportes = await qb.getMany();
@@ -215,6 +468,30 @@ export class ReportesService {
     // El snapshot se preserva salvo que el editor indique lo contrario
     // (campo presente y numero): refrescar o editar a mano viene en el DTO.
     if (dto.precioSojaQq != null) reporte.precioSojaQq = dto.precioSojaQq;
+
+    // Defensa: no puede haber otro resumen/detalle activo para la nueva clave.
+    if (reporte.tipo === "resumen_campania") {
+      const otro = await this.resumenActivo(
+        reporte.idEmpresa,
+        reporte.campania,
+      );
+      if (otro && otro.id !== reporte.id) {
+        throw new BadRequestException(
+          "Ya existe otro resumen de campaña para este productor y campaña. Editá el existente.",
+        );
+      }
+    } else if (reporte.tipoCosecha) {
+      const otro = await this.detalleActivo(
+        reporte.idEmpresa,
+        reporte.campania,
+        reporte.tipoCosecha,
+      );
+      if (otro && otro.id !== reporte.id) {
+        throw new BadRequestException(
+          "Ya existe otro detalle de asesoramiento para este productor, campaña y tipo de cosecha. Editá el existente.",
+        );
+      }
+    }
 
     await this.filaRepo.delete({ idReporte: id });
     reporte.filas = dto.filas.map((f) => this.filaDesdeDto(f));
