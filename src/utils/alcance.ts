@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException } from "@nestjs/common";
 import type { SelectQueryBuilder } from "typeorm";
-import { Roles } from "src/constantes";
+import { Roles, tieneRolAsesor } from "src/constantes";
 import { FirestoreCacheService } from "../cache/firestore-cache.service";
 
 /**
@@ -24,9 +24,7 @@ export async function uidsAsesoresDeEmpresa(
 ): Promise<string[]> {
   const usuarios = await cache.getOrLoadUsuarios();
   return usuarios
-    .filter(
-      (u) => u.roles.includes(Roles.ASESOR) && u.idEmpresas.includes(idEmpresa),
-    )
+    .filter((u) => tieneRolAsesor(u.roles) && u.idEmpresas.includes(idEmpresa))
     .map((u) => u.uid);
 }
 
@@ -38,7 +36,7 @@ export async function asesoraEmpresa(
 ): Promise<boolean> {
   if (!uid) return false;
   const auth = await cache.getOrLoadAuth(uid).catch(() => null);
-  if (!auth || !auth.roles.includes(Roles.ASESOR)) return false;
+  if (!auth || !tieneRolAsesor(auth.roles)) return false;
   return auth.idEmpresas.includes(idEmpresa);
 }
 
@@ -70,7 +68,7 @@ export async function asesoraAlgunaEmpresa(
 ): Promise<boolean> {
   if (!uid) return false;
   const auth = await cache.getOrLoadAuth(uid).catch(() => null);
-  if (!auth || !auth.roles.includes(Roles.ASESOR)) return false;
+  if (!auth || !tieneRolAsesor(auth.roles)) return false;
   return auth.idEmpresas.some((e) => idEmpresas.includes(e));
 }
 
@@ -80,7 +78,7 @@ export async function assertEsAsesor(
   uid: string,
 ): Promise<void> {
   const auth = await cache.getOrLoadAuth(uid).catch(() => null);
-  if (!auth || !auth.roles.includes(Roles.ASESOR)) {
+  if (!auth || !tieneRolAsesor(auth.roles)) {
     throw new BadRequestException("El UID no corresponde a un asesor");
   }
 }
@@ -90,7 +88,8 @@ function esSys(user: any): boolean {
 }
 
 function esAsesor(user: any): boolean {
-  return !!user?.roles?.includes(Roles.ASESOR);
+  // Incluye asesor-admin: se comporta como asesor en todo lo demás.
+  return tieneRolAsesor(user?.roles);
 }
 
 /**

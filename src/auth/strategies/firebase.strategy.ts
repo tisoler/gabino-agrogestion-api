@@ -4,7 +4,7 @@ import { Strategy } from "passport-custom";
 import { ExtractJwt } from "passport-jwt";
 import * as admin from "firebase-admin";
 import serviceAccount from "../../../firebase-service-account.json";
-import { Roles } from "src/constantes";
+import { Roles, tieneRolAsesor } from "src/constantes";
 import { FirestoreCacheService } from "../../cache/firestore-cache.service";
 
 if (!admin.apps.length) {
@@ -41,7 +41,7 @@ export class FirebaseStrategy extends PassportStrategy(Strategy, "firebase") {
 
       const { idEmpresas, roles, permisos, nombreUsuario } = authData;
 
-      const isAsesor = roles.includes(Roles.ASESOR);
+      const isAsesor = tieneRolAsesor(roles);
       const isAdmin = roles.includes(Roles.SYS_ADMIN);
 
       // El header x-empresa-id es la "empresa actual" elegida en el FE.

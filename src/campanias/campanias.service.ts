@@ -28,7 +28,7 @@ import {
   UpdateCampaniaDetalleInsumoDto,
   UpdateCampaniaDetalleLaborDto,
 } from "./dto/update-detalle.dto";
-import { Roles } from "../constantes";
+import { Roles, tieneRolAsesor } from "../constantes";
 import {
   calcularResultados,
   estadoProduccion,
@@ -1038,7 +1038,7 @@ export class CampaniasService {
     lote: Lote,
     user: any,
   ) {
-    const esAsesor = user.roles?.includes(Roles.ASESOR);
+    const esAsesor = tieneRolAsesor(user.roles);
     if (!esAsesor) return;
 
     if (!lote.idUsuario || lote.idUsuario === user.id) return;

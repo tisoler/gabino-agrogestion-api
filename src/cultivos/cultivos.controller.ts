@@ -93,8 +93,12 @@ export class CultivosController {
   @Get(":id")
   @Permissions("lectura:cultivo")
   @ApiOperation({ summary: "Obtener un cultivo por id" })
-  findOne(@Param("id", ParseIntPipe) id: number) {
-    return this.cultivosService.findOne(id);
+  findOne(@Param("id", ParseIntPipe) id: number, @Request() req) {
+    return this.cultivosService.findOne(
+      id,
+      req.user,
+      req.user.currentEmpresaId,
+    );
   }
 
   @Patch(":id")

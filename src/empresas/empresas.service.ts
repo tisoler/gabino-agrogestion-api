@@ -9,7 +9,7 @@ import { Repository } from "typeorm";
 import * as admin from "firebase-admin";
 import { Empresa } from "../entities/empresa.entity";
 import { capitalizarNombre } from "../utils/nombre";
-import { Roles } from "src/constantes";
+import { Roles, tieneRolAsesor } from "src/constantes";
 import { CreateEmpresaDto } from "./dto/create-empresa.dto";
 import { UpdateEmpresaDto } from "./dto/update-empresa.dto";
 import { FirestoreCacheService } from "../cache/firestore-cache.service";
@@ -69,7 +69,7 @@ export class EmpresasService {
     user: any,
   ): Promise<Empresa> {
     const isAdmin = user.roles?.includes(Roles.SYS_ADMIN);
-    const isAsesor = user.roles?.includes(Roles.ASESOR);
+    const isAsesor = tieneRolAsesor(user.roles);
     if (!isAdmin && !isAsesor) {
       throw new BadRequestException("No tiene permisos para crear empresas");
     }
@@ -145,7 +145,7 @@ export class EmpresasService {
 
   async findAllWithUsers(user: any): Promise<EmpresaConUsuarios[]> {
     const isAdmin = user.roles?.includes(Roles.SYS_ADMIN);
-    const isAsesor = user.roles?.includes(Roles.ASESOR);
+    const isAsesor = tieneRolAsesor(user.roles);
 
     if (!isAdmin && !isAsesor) {
       throw new ForbiddenException("No tiene permisos para ver esta sección");

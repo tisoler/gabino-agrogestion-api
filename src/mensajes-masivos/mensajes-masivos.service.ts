@@ -14,7 +14,7 @@ import { Cultivo } from "../entities/cultivo.entity";
 import { Empresa } from "../entities/empresa.entity";
 import { FirestoreCacheService } from "../cache/firestore-cache.service";
 import { asesoraAlgunaEmpresa } from "../utils/alcance";
-import { Roles } from "../constantes";
+import { Roles, tieneRolAsesor } from "../constantes";
 import { CreateMensajeMasivoDto } from "./dto/create-mensaje-masivo.dto";
 
 /**
@@ -137,7 +137,7 @@ export class MensajesMasivosService {
       if (vistos.has(u.uid)) continue;
       if (!u.celular) continue;
       const esProductorOAsesor =
-        u.roles.includes(Roles.PRODUCTOR) || u.roles.includes(Roles.ASESOR);
+        u.roles.includes(Roles.PRODUCTOR) || tieneRolAsesor(u.roles);
       if (!esProductorOAsesor) continue;
       const propias = u.idEmpresas.filter((id) => empresaSet.has(id));
       if (propias.length === 0) continue;

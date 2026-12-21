@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { Roles } from "src/constantes";
+import { Roles, tieneRolAsesor } from "src/constantes";
 import { NotificacionesService } from "../notificaciones/notificaciones.service";
 import { InjectRepository } from "@nestjs/typeorm";
 import { DataSource, EntityManager, In, Repository } from "typeorm";
@@ -475,7 +475,7 @@ export class PrescripcionesService {
     // Sólo asesores crean prescripciones (lo bloquea el controller; el
     // productor no genera). La numeración es del productor, así que no
     // importa qué asesor la genera.
-    const esAsesor = user.roles?.includes(Roles.ASESOR);
+    const esAsesor = tieneRolAsesor(user.roles);
     const esSysAdmin = user.roles?.includes(Roles.SYS_ADMIN);
     if (!esAsesor && !esSysAdmin) {
       throw new ForbiddenException("Solo asesores pueden crear prescripciones");
@@ -670,7 +670,7 @@ export class PrescripcionesService {
     campania: Campania,
     user: any,
   ) {
-    const esAsesor = user?.roles?.includes(Roles.ASESOR);
+    const esAsesor = tieneRolAsesor(user?.roles);
     if (!esAsesor) return;
 
     const lote = campania.lote;

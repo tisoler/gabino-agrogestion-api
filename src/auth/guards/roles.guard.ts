@@ -6,7 +6,7 @@ import {
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { ROLES_KEY } from "../decorators/roles.decorator";
-import type { Role } from "../../constantes";
+import { Roles, type Role } from "../../constantes";
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -30,7 +30,13 @@ export class RolesGuard implements CanActivate {
     }
 
     const userRoles: string[] = user.roles || [];
-    const hasRole = requiredRoles.some((role) => userRoles.includes(role));
+    // asesor-admin satisface cualquier requerimiento de asesor (en Variedades
+    // actúa como sys-admin, pero esos endpoints no usan @Roles).
+    const hasRole = requiredRoles.some(
+      (role) =>
+        userRoles.includes(role) ||
+        (role === Roles.ASESOR && userRoles.includes(Roles.ASESOR_ADMIN)),
+    );
 
     if (!hasRole) {
       throw new ForbiddenException(
