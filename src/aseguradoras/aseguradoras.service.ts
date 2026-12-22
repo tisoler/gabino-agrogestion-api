@@ -16,6 +16,7 @@ import {
   resolverAlcanceCreate,
 } from "../utils/alcance";
 import { assertNombreUnico } from "../utils/nombre";
+import { esSysAdmin } from "src/constantes";
 
 @Injectable()
 export class AseguradorasService {
@@ -48,6 +49,7 @@ export class AseguradorasService {
       .createQueryBuilder("aseguradora")
       .leftJoinAndSelect("aseguradora.empresa", "empresa");
     if (opts.soloActivas) qb.andWhere("aseguradora.activo = true");
+    const isAdmin = esSysAdmin(user);
 
     if (opts.scope === "global") {
       qb.andWhere(
@@ -68,7 +70,21 @@ export class AseguradorasService {
           uidA: opts.uidAsesor,
         });
       }
-    } else {
+      // Sin esto, un asesor veía las aseguradoras de TODOS los asesores.
+      if (!isAdmin) {
+        await aplicarVisibilidadAlcance({
+          qb,
+          alias: "aseguradora",
+          user,
+          ids: this.userEmpresas(user),
+          currentEmpresaId: opts.currentEmpresaId,
+          cache: this.cache,
+          soloConDuenio: true,
+        });
+      }
+    } else if (!isAdmin) {
+      // El sys-admin ve todo; aplicarle la visibilidad de no-admin lo
+      // dejaba sólo con las globales en "Todas".
       await aplicarVisibilidadAlcance({
         qb,
         alias: "aseguradora",

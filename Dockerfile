@@ -47,8 +47,12 @@ RUN pnpm install --prod --frozen-lockfile
 # Copiar código compilado desde el builder
 COPY --from=builder /app/dist ./dist
 
+# Credenciales de Firebase Admin usadas en runtime
+COPY --from=builder /app/firebase-service-account.json ./firebase-service-account.json
+ENV FIREBASE_SERVICE_ACCOUNT_PATH=/app/firebase-service-account.json
+
 # Exponer puerto
 EXPOSE 3065
 
 # Comando para iniciar la aplicación
-CMD ["node", "dist/src/main.js"]
+CMD ["node", "dist/main.js"]

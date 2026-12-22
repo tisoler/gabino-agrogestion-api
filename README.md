@@ -22,6 +22,8 @@ pnpm test             # jest
   de prescripciones que se comparten por WhatsApp (endpoint, región, credenciales, bucket y
   URL pública base; `DO_SPACES_REGION` y `DO_SPACES_PUBLIC_URL` son opcionales).
 - `firebase-service-account.json` — credenciales del service account en la raíz del proyecto.
+  Alternativas en runtime: `FIREBASE_SERVICE_ACCOUNT_JSON` o `FIREBASE_SERVICE_ACCOUNT_PATH`.
+  El archivo no se importa en compilación, por lo que el build de CI no necesita el secreto.
 
 ## Base de datos y migraciones
 

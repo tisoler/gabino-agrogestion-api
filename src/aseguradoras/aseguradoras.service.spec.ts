@@ -13,6 +13,9 @@ function fakeRepo(opts: { conflict?: boolean } = {}) {
   const qb = {
     where: jest.fn(() => qb),
     andWhere: jest.fn(() => qb),
+    leftJoinAndSelect: jest.fn(() => qb),
+    orderBy: jest.fn(() => qb),
+    getMany: jest.fn().mockResolvedValue([]),
     getOne: jest.fn().mockResolvedValue(opts.conflict ? { id: 99 } : null),
   };
   const repo = {
@@ -80,6 +83,56 @@ describe("AseguradorasService.create (alcance)", () => {
     await expect(
       svc.create({ nombre: "La Dulce" }, sys),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe("AseguradorasService.findAll (visibilidad por alcance)", () => {
+  const llamadas = (qb: ReturnType<typeof fakeRepo>["qb"]) =>
+    qb.andWhere.mock.calls.map((c) => JSON.stringify(c)).join(" ");
+
+  it("asesor en scope=asesor: sólo las propias (soloConDuenio)", async () => {
+    const { repo, qb } = fakeRepo();
+    const svc = new AseguradorasService(repo, cacheFake);
+    await svc.findAll(asesor, { scope: "asesor" });
+    const all = llamadas(qb);
+    expect(all).toContain("uid_propietario IS NOT NULL");
+    expect(all).toContain("alcanceUid");
+    expect(all).toContain("asesor1");
+    // Sin filtro de otro asesor puntual: la visibilidad ya acota a las propias.
+    expect(all).not.toContain("uidA");
+  });
+
+  it("asesor en scope=asesor con uidAsesor ajeno: la intersección queda vacía", async () => {
+    const { repo, qb } = fakeRepo();
+    const svc = new AseguradorasService(repo, cacheFake);
+    await svc.findAll(asesor, { scope: "asesor", uidAsesor: "asesor2" });
+    const all = llamadas(qb);
+    // uid = asesor2 (filtro pedido) AND uid = asesor1 (visibilidad) -> nada.
+    expect(all).toContain("asesor2");
+    expect(all).toContain("asesor1");
+  });
+
+  it("sys-admin en scope=asesor ve las de todos los asesores", async () => {
+    const { repo, qb } = fakeRepo();
+    const svc = new AseguradorasService(repo, cacheFake);
+    await svc.findAll(sys, { scope: "asesor" });
+    expect(llamadas(qb)).not.toContain("alcanceUid");
+  });
+
+  it("sys-admin en Todas (default) ve todo: sin visibilidad de no-admin", async () => {
+    const { repo, qb } = fakeRepo();
+    const svc = new AseguradorasService(repo, cacheFake);
+    await svc.findAll(sys, {});
+    expect(llamadas(qb)).not.toContain("alcance");
+  });
+
+  it("asesor en Todas (default): globales + empresas propias + propias de asesor", async () => {
+    const { repo, qb } = fakeRepo();
+    const svc = new AseguradorasService(repo, cacheFake);
+    await svc.findAll(asesor, {});
+    const all = llamadas(qb);
+    expect(all).toContain("alcanceUid");
+    expect(all).toContain("alcanceIds");
   });
 });
 
