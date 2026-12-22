@@ -3,14 +3,69 @@ import { PassportStrategy } from "@nestjs/passport";
 import { Strategy } from "passport-custom";
 import { ExtractJwt } from "passport-jwt";
 import * as admin from "firebase-admin";
-import serviceAccount from "../../../firebase-service-account.json";
+import { existsSync, readFileSync } from "fs";
+import { join } from "path";
 import { Roles, tieneRolAsesor } from "src/constantes";
 import { FirestoreCacheService } from "../../cache/firestore-cache.service";
 
+type ServiceAccount = {
+  project_id?: string;
+  client_email?: string;
+  private_key?: string;
+  [key: string]: unknown;
+};
+
+function parsearServiceAccount(raw: string, origen: string): ServiceAccount {
+  try {
+    return JSON.parse(raw) as ServiceAccount;
+  } catch {
+    throw new Error(
+      `La configuración de Firebase (${origen}) no es JSON válido`,
+    );
+  }
+}
+
+/**
+ * Carga las credenciales en runtime, sin importar el JSON en compilación:
+ * así `nest build` funciona en CI sin el archivo secreto.
+ * Orden: FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_SERVICE_ACCOUNT_PATH y
+ * `firebase-service-account.json` (raíz del proyecto / salida compilada).
+ */
+function cargarServiceAccount(): ServiceAccount | undefined {
+  const jsonEnv = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (jsonEnv) {
+    return parsearServiceAccount(jsonEnv, "FIREBASE_SERVICE_ACCOUNT_JSON");
+  }
+
+  const rutas = [
+    process.env.FIREBASE_SERVICE_ACCOUNT_PATH,
+    join(process.cwd(), "firebase-service-account.json"),
+    join(__dirname, "../../../firebase-service-account.json"),
+    join(__dirname, "../../../../firebase-service-account.json"),
+  ].filter((ruta): ruta is string => !!ruta);
+
+  for (const ruta of rutas) {
+    if (existsSync(ruta)) {
+      return parsearServiceAccount(readFileSync(ruta, "utf8"), ruta);
+    }
+  }
+  return undefined;
+}
+
+const serviceAccount = cargarServiceAccount();
+
+if (!serviceAccount && process.env.NODE_ENV === "production") {
+  throw new Error(
+    "Falta la configuración de Firebase: definir FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_SERVICE_ACCOUNT_PATH o firebase-service-account.json",
+  );
+}
+
 if (!admin.apps.length) {
   admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount as any),
-    projectId: "gabino-agrogestion",
+    ...(serviceAccount
+      ? { credential: admin.credential.cert(serviceAccount as any) }
+      : {}),
+    projectId: serviceAccount?.project_id ?? "gabino-agrogestion",
   });
 }
 
