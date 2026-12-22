@@ -55,4 +55,4 @@ ENV FIREBASE_SERVICE_ACCOUNT_PATH=/app/firebase-service-account.json
 EXPOSE 3065
 
 # Comando para iniciar la aplicación
-CMD ["node", "dist/src/main.js"]
+CMD ["node", "dist/main.js"]

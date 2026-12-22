@@ -116,13 +116,18 @@ export class PrescripcionesPdfService {
   private readonly pieBlockHpt: number;
 
   constructor() {
-    const assetsDir = path.resolve(
-      __dirname,
-      "..",
-      "..",
-      "prescripciones",
-      "assets",
-    );
+    // La ubicación varía según se ejecute desde `src` (start:dev) o desde
+    // `dist` (build/Docker): se usa la primera carpeta que tenga el membrete.
+    const candidatosAssets = [
+      path.join(__dirname, "assets"),
+      path.resolve(__dirname, "..", "..", "prescripciones", "assets"),
+      path.join(process.cwd(), "src", "prescripciones", "assets"),
+      path.join(process.cwd(), "dist", "prescripciones", "assets"),
+    ];
+    const assetsDir =
+      candidatosAssets.find((dir) =>
+        fs.existsSync(path.join(dir, "membrete.png")),
+      ) ?? candidatosAssets[0];
     const fontsDir = path.join(assetsDir, "fonts");
 
     const read = (p: string) => fs.readFileSync(p);
