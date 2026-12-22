@@ -23,6 +23,7 @@ import { AnalisisSueloModule } from "./analisis-suelo/analisis-suelo.module";
 import { MonitoreosModule } from "./monitoreos/monitoreos.module";
 import { FacturacionModule } from "./facturacion/facturacion.module";
 import { AseguradorasModule } from "./aseguradoras/aseguradoras.module";
+import { LimpiezaModule } from "./e2e/limpieza.module";
 
 import { Empresa } from "./entities/empresa.entity";
 import { Labor } from "./entities/labor.entity";
@@ -122,6 +123,7 @@ import { ProduccionPago } from "./entities/produccion-pago.entity";
     MonitoreosModule,
     FacturacionModule,
     AseguradorasModule,
+    LimpiezaModule,
   ],
 })
 export class AppModule {}
