@@ -10,8 +10,10 @@ const productor = { id: "prod1", roles: [Roles.PRODUCTOR], idEmpresas: [25] };
 interface Row {
   id: number;
   nombre: string;
+  descripcion?: string | null;
   idEmpresa?: number | null;
   uidPropietario?: string | null;
+  idUsuario?: string | null;
   idCultivo?: number;
   activo?: boolean;
 }
@@ -36,7 +38,12 @@ class FakeRepo {
         for (const c of calls) {
           if (c.cond.includes("starts_with")) {
             const prefijo = String(c.params.prefijo);
-            out = out.filter((r) => r.nombre.toLowerCase().startsWith(prefijo));
+            const campo = c.cond.match(/LOWER\(x\.(\w+)\)/)?.[1] ?? "nombre";
+            out = out.filter((r) =>
+              String((r as any)[campo] ?? "")
+                .toLowerCase()
+                .startsWith(prefijo),
+            );
           } else if (c.cond.includes("id_cultivo IN")) {
             const ids = c.params.ids as number[];
             out = out.filter(
@@ -65,6 +72,9 @@ function setup(mocks: {
   variedades?: Row[];
   labores?: Row[];
   categorias?: Row[];
+  lotes?: Row[];
+  campos?: Row[];
+  empresas?: Row[];
   referenciados?: { cultivos?: Set<number>; labores?: Set<number> };
 }) {
   const cultivoRepo = new FakeRepo(
@@ -85,6 +95,9 @@ function setup(mocks: {
     vacio() as never,
     vacio() as never,
     new FakeRepo(mocks.categorias ?? []) as never,
+    new FakeRepo(mocks.lotes ?? []) as never,
+    new FakeRepo(mocks.campos ?? []) as never,
+    new FakeRepo(mocks.empresas ?? []) as never,
   );
   return { svc, cultivoRepo, variedadRepo, laborRepo };
 }
@@ -221,5 +234,57 @@ describe("LimpiezaService", () => {
     const porSys = await svc2.limpiar("E2E-mxy1", sys);
     expect(porSys.eliminados.categorias).toBe(1);
     void asesor2;
+  });
+
+  it("asesor borra lotes de su empresa y campos propios por prefijo", async () => {
+    const { svc } = setup({
+      lotes: [
+        {
+          id: 1,
+          nombre: "",
+          descripcion: "E2e-mxy1 Lote a",
+          idEmpresa: 25,
+          idUsuario: "prod1",
+        },
+        {
+          id: 2,
+          nombre: "",
+          descripcion: "E2e-mxy1 Lote b",
+          idEmpresa: 26,
+          idUsuario: "prod1",
+        },
+        {
+          id: 3,
+          nombre: "",
+          descripcion: "Lote real",
+          idEmpresa: 25,
+          idUsuario: "asesor1",
+        },
+      ],
+      campos: [
+        { id: 1, nombre: "E2e-mxy1 Campo", idEmpresa: 25 },
+        { id: 2, nombre: "E2e-mxy1 Campo ajeno", idEmpresa: 26 },
+      ],
+    });
+    const res = await svc.limpiar("E2E-mxy1", asesor1);
+    expect(res.eliminados.lotes).toBe(1);
+    expect(res.omitidos.lotes).toBe(1);
+    expect(res.eliminados.campos).toBe(1);
+    expect(res.omitidos.campos).toBe(1);
+  });
+
+  it("empresas E2E: asesor las borra por prefijo, productor no", async () => {
+    const empresas = () => [
+      { id: 99, nombre: "E2e-mxy1 Item" },
+      { id: 25, nombre: "Productor Qa" },
+    ];
+    const { svc } = setup({ empresas: empresas() });
+    const res = await svc.limpiar("E2E-mxy1", asesor1);
+    expect(res.eliminados.empresas).toBe(1);
+
+    const { svc: svc2 } = setup({ empresas: empresas() });
+    const resProd = await svc2.limpiar("E2E-mxy1", productor);
+    expect(resProd.eliminados.empresas).toBe(0);
+    expect(resProd.omitidos.empresas).toBe(1);
   });
 });
