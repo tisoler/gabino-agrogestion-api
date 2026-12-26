@@ -7,17 +7,22 @@ WORKDIR /app
 # Copiar archivos de dependencias
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
-# Instalar pnpm
-RUN npm install -g pnpm
+# Instalar pnpm (pineado a la versión del campo packageManager)
+RUN npm install -g pnpm@11.24.0
 
-# Instalar dependencias
-RUN pnpm install --frozen-lockfile
+# Instalar dependencias. El cache mount persiste el store de pnpm entre
+# builds en el mismo host: si la capa se invalida, no se re-descarga todo.
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
 
 # Copiar código fuente
 COPY . .
 
 # Compilar la aplicación
 RUN pnpm run build
+
+# Dejar sólo dependencias de producción para copiar a la imagen final:
+# un solo install en todo el build (sin segundo install en runtime).
+RUN pnpm prune --prod
 
 # Imagen de producción
 FROM node:24.22.3-alpine
@@ -35,14 +40,10 @@ RUN ok=0; for i in 1 2 3 4 5; do \
     done; \
     [ "$ok" = 1 ] && command -v pdftoppm && command -v tesseract
 
-# Instalar pnpm
-RUN npm install -g pnpm
-
-# Copiar archivos de dependencias (incluye pnpm-workspace.yaml con allowBuilds)
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-
-# Instalar solo dependencias de producción
-RUN pnpm install --prod --frozen-lockfile
+# Sin install en runtime: se copia el árbol ya podado desde el builder
+# (pnpm prune --prod). Sólo se necesita package.json como manifiesto.
+COPY package.json ./
+COPY --from=builder /app/node_modules ./node_modules
 
 # Copiar código compilado desde el builder
 COPY --from=builder /app/dist ./dist
