@@ -8,14 +8,20 @@ import { Insumo } from "../entities/insumo.entity";
 import { Costo } from "../entities/costo.entity";
 import { Aseguradora } from "../entities/aseguradora.entity";
 import { CategoriaInsumo } from "../entities/categoria-insumo.entity";
+import { Lote } from "../entities/lote.entity";
+import { Campo } from "../entities/campo.entity";
+import { Empresa } from "../entities/empresa.entity";
 import { esSysAdmin, tieneRolAsesor } from "src/constantes";
 import { PREFIJO_E2E_REGEX } from "./dto/limpiar-e2e.dto";
+import * as admin from "firebase-admin";
 
 interface ItemScope {
   id: number;
-  nombre: string;
+  nombre?: string | null;
+  descripcion?: string | null;
   idEmpresa?: number | null;
   uidPropietario?: string | null;
+  idUsuario?: string | null;
 }
 
 export interface ResultadoLimpieza {
@@ -55,6 +61,12 @@ export class LimpiezaService {
     private readonly aseguradoraRepo: Repository<Aseguradora>,
     @InjectRepository(CategoriaInsumo)
     private readonly categoriaRepo: Repository<CategoriaInsumo>,
+    @InjectRepository(Lote)
+    private readonly loteRepo: Repository<Lote>,
+    @InjectRepository(Campo)
+    private readonly campoRepo: Repository<Campo>,
+    @InjectRepository(Empresa)
+    private readonly empresaRepo: Repository<Empresa>,
   ) {}
 
   private puedeBorrar(
@@ -65,6 +77,7 @@ export class LimpiezaService {
     if (esSysAdmin(user)) return true;
     if (!tieneRolAsesor(user?.roles)) return false;
     if (item.uidPropietario != null) return item.uidPropietario === user?.id;
+    if (item.idUsuario != null && item.idUsuario === user?.id) return true;
     if (item.idEmpresa != null) return userEmpresas.includes(item.idEmpresa);
     return false; // global: sólo sys-admin
   }
@@ -72,10 +85,11 @@ export class LimpiezaService {
   private async buscarPorPrefijo<T extends ItemScope>(
     repo: Repository<T>,
     prefijoLower: string,
+    campo: "nombre" | "descripcion" = "nombre",
   ): Promise<T[]> {
     return repo
       .createQueryBuilder("x")
-      .where("starts_with(LOWER(x.nombre), :prefijo)", {
+      .where(`starts_with(LOWER(x.${campo}), :prefijo)`, {
         prefijo: prefijoLower,
       })
       .getMany();
@@ -87,26 +101,70 @@ export class LimpiezaService {
     user: any,
     userEmpresas: number[],
     label: string,
-  ): Promise<{ eliminados: number; omitidos: number }> {
+    puede?: (item: T) => boolean,
+  ): Promise<{ eliminados: number; omitidos: number; ids: number[] }> {
     let eliminados = 0;
     let omitidos = 0;
+    const ids: number[] = [];
     for (const item of items) {
-      if (!this.puedeBorrar(item, user, userEmpresas)) {
+      const ok = puede
+        ? puede(item)
+        : this.puedeBorrar(item, user, userEmpresas);
+      if (!ok) {
         omitidos++;
         continue;
       }
       try {
         await repo.delete(item.id);
         eliminados++;
+        ids.push(item.id);
       } catch (e) {
         // Referenciado por otros registros (FK 23503) u otro error: se saltea.
         omitidos++;
         this.logger.warn(
-          `No se pudo borrar ${label} #${item.id} ("${item.nombre}"): ${(e as Error)?.message ?? e}`,
+          `No se pudo borrar ${label} #${item.id}: ${(e as Error)?.message ?? e}`,
         );
       }
     }
-    return { eliminados, omitidos };
+    return { eliminados, omitidos, ids };
+  }
+
+  /**
+   * Al borrar una empresa E2E, quitar su id de `idEmpresas` en los docs de
+   * usuarios (Firestore): el alta como asesor lo agrega ahí y no hay FK que
+   * lo limpie. Best-effort: cualquier falla se loguea y no aborta la limpieza.
+   */
+  private async quitarEmpresaDeUsuarios(empresaId: number): Promise<void> {
+    if (!admin.apps.length) return;
+    try {
+      const db = admin.firestore();
+      const snap = await db.collection("usuarios").get();
+      const batch = db.batch();
+      let n = 0;
+      for (const doc of snap.docs) {
+        const ids = doc.data()?.idEmpresas;
+        const arr = Array.isArray(ids)
+          ? ids.map((e: unknown) => Number(e))
+          : [];
+        if (arr.includes(empresaId)) {
+          batch.update(doc.ref, {
+            idEmpresas: admin.firestore.FieldValue.arrayRemove(
+              empresaId,
+              String(empresaId),
+            ),
+          });
+          n++;
+        }
+      }
+      if (n > 0) {
+        await batch.commit();
+        this.logger.log(`Empresa ${empresaId} removida de ${n} usuario(s)`);
+      }
+    } catch (e) {
+      this.logger.warn(
+        `No se pudo quitar la empresa ${empresaId} de los usuarios: ${(e as Error)?.message ?? e}`,
+      );
+    }
   }
 
   async limpiar(prefijoRaw: string, user: any): Promise<ResultadoLimpieza> {
@@ -131,7 +189,30 @@ export class LimpiezaService {
       omitidos[label] = r.omitidos;
     };
 
-    // Cultivos primero para saber qué variedades hijas entran (aunque su
+    // Lotes y campos primero: referencias entre ellos y hacia la empresa
+    // impiden borrar en otro orden. El lote se busca por descripcion.
+    acumular(
+      "lotes",
+      await this.borrarItems(
+        this.loteRepo,
+        await this.buscarPorPrefijo(this.loteRepo, prefijoLower, "descripcion"),
+        user,
+        userEmpresas,
+        "lote",
+      ),
+    );
+    acumular(
+      "campos",
+      await this.borrarItems(
+        this.campoRepo,
+        await this.buscarPorPrefijo(this.campoRepo, prefijoLower),
+        user,
+        userEmpresas,
+        "campo",
+      ),
+    );
+
+    // Cultivos para saber qué variedades hijas entran (aunque su
     // nombre no tenga el prefijo, si el cultivo se borra, la variedad va).
     const cultivos = await this.buscarPorPrefijo(
       this.cultivoRepo,
@@ -229,6 +310,20 @@ export class LimpiezaService {
         "categoría",
       ),
     );
+    // Empresas al final (FKs desde lotes/campos/catálogos ya resueltas).
+    // La empresa no tiene dueño: la guarda es el prefijo E2E + rol asesor/sys.
+    const resEmpresas = await this.borrarItems(
+      this.empresaRepo,
+      await this.buscarPorPrefijo(this.empresaRepo, prefijoLower),
+      user,
+      userEmpresas,
+      "empresa",
+      () => esSysAdmin(user) || tieneRolAsesor(user?.roles),
+    );
+    acumular("empresas", resEmpresas);
+    for (const empresaId of resEmpresas.ids) {
+      await this.quitarEmpresaDeUsuarios(empresaId);
+    }
 
     this.logger.log(
       `Limpieza E2E prefijo=${prefijo} uid=${user?.id} eliminados=${JSON.stringify(eliminados)} omitidos=${JSON.stringify(omitidos)}`,
