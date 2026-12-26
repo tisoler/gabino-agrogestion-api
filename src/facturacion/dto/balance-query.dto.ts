@@ -1,4 +1,4 @@
-import { IsDateString, IsOptional } from "class-validator";
+import { IsDateString, IsOptional, IsString, MaxLength } from "class-validator";
 import { ApiProperty } from "@nestjs/swagger";
 
 export class BalanceQueryDto {
@@ -11,4 +11,14 @@ export class BalanceQueryDto {
   @IsOptional()
   @IsDateString()
   hasta?: string;
+
+  @ApiProperty({
+    required: false,
+    description: "Periodo de campaña (ej: 2026/27). Vacío = todas.",
+    example: "2026/27",
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  campania?: string;
 }

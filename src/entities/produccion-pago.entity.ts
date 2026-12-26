@@ -13,9 +13,12 @@ export type EstadoProduccionPago = "pendiente" | "pagado";
 
 /**
  * Estado de pago de una producción (campaña).
- * Al pasar a "pagado" se congela `precioReferencia` + `monto` como registro
- * histórico; al volver a "pendiente" se limpian para que el monto vuelva a
- * calcularse en vivo con la pizarra vigente o la tarifa base.
+ * Al pasar a "pagado" (cosecha) se congela el acumulado de cuotas mensuales
+ * hasta ese mes en `monto`, con la cantidad de meses devengados en `meses`
+ * y la cuota del segmento vigente en `precioReferencia`. Al volver a
+ * "pendiente" se limpian para que el monto vuelva a calcularse en vivo con
+ * el plan vigente. (Histórico: antes el monto era 1 quintal de pizarra o la
+ * tarifa base; esos snapshots se conservan tal cual.)
  */
 @Entity("produccion_pago")
 export class ProduccionPago {
@@ -33,8 +36,8 @@ export class ProduccionPago {
   estado: EstadoProduccionPago;
 
   /**
-   * Precio de pizarra ($/Tn) usado al momento del pago. NULL cuando se usó
-   * la tarifa base (`usoTarifaBase = true`).
+   * Cuota mensual del segmento vigente al momento del pago (plan mensual).
+   * Histórico: precio de pizarra ($/Tn) en snapshots previos al plan.
    */
   @Column("decimal", {
     name: "precio_referencia",
@@ -53,6 +56,10 @@ export class ProduccionPago {
 
   @Column({ name: "fecha_pago", type: "timestamptz", nullable: true })
   fechaPago: Date | null;
+
+  /** Meses devengados congelados al pagar (alta → cosecha/pago, inclusivo). */
+  @Column({ type: "int", nullable: true })
+  meses: number | null;
 
   @CreateDateColumn({ name: "created_at" })
   createdAt: Date;
