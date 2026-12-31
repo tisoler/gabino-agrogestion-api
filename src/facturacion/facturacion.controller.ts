@@ -17,6 +17,7 @@ import { FacturacionService } from "./facturacion.service";
 import { PizarraService } from "./pizarra.service";
 import { UpdatePagoDto } from "./dto/update-pago.dto";
 import { UpdateTarifaDto } from "./dto/update-tarifa.dto";
+import { UpdatePlanDto } from "./dto/update-plan.dto";
 import { BalanceQueryDto } from "./dto/balance-query.dto";
 
 /**
@@ -47,16 +48,30 @@ export class FacturacionController {
 
   @Get("config")
   @Roles(RolesConst.SYS_ADMIN)
-  @ApiOperation({ summary: "Tarifa base actual" })
+  @ApiOperation({
+    summary: "Tarifa base y segmentos del plan mensual vigentes",
+  })
   async getConfig() {
-    return { tarifaBase: await this.facturacion.getTarifaBase() };
+    return {
+      tarifaBase: await this.facturacion.getTarifaBase(),
+      segmentos: await this.facturacion.getPlanSegmentos(),
+    };
   }
 
   @Patch("config")
   @Roles(RolesConst.SYS_ADMIN)
-  @ApiOperation({ summary: "Actualizar la tarifa base" })
+  @ApiOperation({
+    summary: "Actualizar la tarifa base (precio del primer segmento del plan)",
+  })
   setConfig(@Body() dto: UpdateTarifaDto) {
     return this.facturacion.setTarifaBase(dto.tarifaBase);
+  }
+
+  @Patch("plan")
+  @Roles(RolesConst.SYS_ADMIN)
+  @ApiOperation({ summary: "Actualizar los segmentos del plan mensual" })
+  setPlan(@Body() dto: UpdatePlanDto) {
+    return this.facturacion.setPlanSegmentos(dto.segmentos);
   }
 
   @Get("balance")
@@ -66,7 +81,11 @@ export class FacturacionController {
       "Balance de producciones por empresa y dueño (por defecto, año actual)",
   })
   getBalance(@Query() query: BalanceQueryDto) {
-    return this.facturacion.getBalance(query.desde, query.hasta);
+    return this.facturacion.getBalance(
+      query.desde,
+      query.hasta,
+      query.campania,
+    );
   }
 
   @Patch("pagos/:idCampania")
