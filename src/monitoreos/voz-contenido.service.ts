@@ -157,6 +157,18 @@ export class VozContenidoService {
     return { tieneReceta: true, lineas };
   }
 
+  /** Nombres de insumos visibles, para el prompt contextual de Whisper. */
+  async nombresInsumos(user: any): Promise<string[]> {
+    try {
+      const items = await this.insumosVisibles(user);
+      return items
+        .map((i) => i.nombre)
+        .filter((n): n is string => !!n && n.trim().length > 0);
+    } catch {
+      return [];
+    }
+  }
+
   /** Insumos que el asesor puede recetar: globales + de sus empresas. */
   private async insumosVisibles(user: any) {
     const isAdmin = user.roles?.includes(Roles.SYS_ADMIN);

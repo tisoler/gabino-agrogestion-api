@@ -437,27 +437,17 @@ export class MonitoreosService {
       this.logger.warn(`Audio sin subir a Spaces: ${(e as Error).message}`);
     }
 
+    const lotes = await this.lotesEnScope(user);
+    const prompt = await this.promptContexto(user, lotes);
     const { texto } = await this.transcripcion.transcribir(
       buffer,
       nombreOriginal,
       mimeType,
+      undefined,
+      prompt,
     );
-    const lotes = await this.lotesEnScope(user);
     const candidatos = this.rankearLotes(texto, lotes).slice(0, 5);
-    const mejor = candidatos[0];
-    // Palabra completa prioritaria: un único lote mencionado exacto (+ señal
-    // de empresa) resuelve sin más. Si no, orden de prioridad: el primero
-    // con cualquier margen sobre el segundo (los empates van a manual).
-    // La señal de empresa (≥1.5) se exige siempre: evita asignar a otro productor.
-    const exactos = candidatos.filter(
-      (c) => c.loteExacto && c.empresaPts >= 1.5,
-    );
-    const margen =
-      candidatos.length > 1 ? mejor.puntaje - candidatos[1].puntaje : Infinity;
-    const unico =
-      candidatos.length > 0 &&
-      mejor.empresaPts >= 1.5 &&
-      (exactos.length === 1 || (mejor.puntaje >= 5 && margen > 0));
+    const { unico, elegido } = this.resolverCandidatos(candidatos);
     this.logger.log(
       `[voz] texto="${texto.slice(0, 120)}" candidatos=${JSON.stringify(
         candidatos.map((c) => ({
@@ -495,8 +485,6 @@ export class MonitoreosService {
     // Resolución: lote único + producción única → idCampania.
     // En cualquier otro caso se guarda igual con idCampania NULL para
     // resolver después (la web lo muestra, el móvil lo resuelve).
-    // Si el match exacto es único, ese es el elegido aunque no lidere.
-    const elegido = exactos.length === 1 ? exactos[0] : mejor;
     let idCampania: number | null = null;
     let producciones:
       | { id: number; cultivo: string | null; variedad: string | null }[]
@@ -573,6 +561,203 @@ export class MonitoreosService {
     }
     qb.orderBy("l.id", "ASC");
     return qb.getMany();
+  }
+
+  /**
+   * Prompt contextual para Whisper con el vocabulario del ámbito del asesor:
+   * productores, campos, lotes (+alias) e insumos. No es una lista cerrada:
+   * solo sesga el reconocimiento hacia esos nombres propios. A futuro se
+   * puede nutrir con malezas/pestes frecuentes corregidas por productor.
+   */
+  private async promptContexto(user: any, lotes: Lote[]): Promise<string> {
+    const unicos = (vals: (string | null | undefined)[]): string[] =>
+      Array.from(
+        new Set(vals.map((v) => v?.trim()).filter((v): v is string => !!v)),
+      );
+    const productores = unicos(lotes.map((l) => l.empresa?.nombre));
+    const campos = unicos(lotes.map((l) => l.campo?.nombre));
+    const nombresLotes = unicos([
+      ...lotes.map((l) => l.descripcion),
+      ...lotes.flatMap((l) => l.alias ?? []),
+    ]);
+    const insumos = await this.contenido.nombresInsumos(user);
+    const partes: string[] = [];
+    if (productores.length)
+      partes.push(`Productores: ${productores.join(", ")}.`);
+    if (campos.length) partes.push(`Campos: ${campos.join(", ")}.`);
+    if (nombresLotes.length) partes.push(`Lotes: ${nombresLotes.join(", ")}.`);
+    if (insumos.length) partes.push(`Insumos: ${insumos.join(", ")}.`);
+    // Memoria externa por asesor: términos frecuentes de SUS monitoreos ya
+    // confirmados (malezas, plagas, nombres que usa). Acotado por el recorte
+    // del prompt: no crece sin límite y nunca desplaza al catálogo.
+    const excluir = new Set(
+      [...productores, ...campos, ...nombresLotes, ...insumos].map((s) =>
+        s.toLowerCase(),
+      ),
+    );
+    const frecuentes = await this.terminosFrecuentes(user, excluir);
+    if (frecuentes.length)
+      partes.push(`Términos frecuentes: ${frecuentes.join(", ")}.`);
+    return partes.join(" ").slice(0, 900);
+  }
+
+  /**
+   * Palabras más frecuentes en los monitoreos confirmados del propio asesor
+   * (memoria externa para el prompt). Tope: últimos 100 registros, 40 términos.
+   */
+  private async terminosFrecuentes(
+    user: any,
+    excluir: Set<string>,
+  ): Promise<string[]> {
+    const uid = user?.firebaseUid ?? user?.id;
+    if (!uid) return [];
+    try {
+      const recientes = await this.monitoreoRepo.find({
+        where: { creadoPorUid: String(uid), activo: true },
+        order: { fecha: "DESC", hora: "DESC" },
+        take: 100,
+      });
+      const stop = new Set([
+        "para",
+        "por",
+        "con",
+        "una",
+        "uno",
+        "unos",
+        "unas",
+        "los",
+        "las",
+        "del",
+        "en",
+        "de",
+        "y",
+        "o",
+        "se",
+        "su",
+        "al",
+        "lo",
+        "como",
+        "más",
+        "pero",
+        "sin",
+        "sobre",
+        "entre",
+        "hasta",
+        "desde",
+        "donde",
+        "cuando",
+        "esto",
+        "esta",
+        "este",
+        "hay",
+        "tiene",
+        "tienen",
+        "está",
+        "están",
+      ]);
+      const conteo = new Map<string, { veces: number; forma: string }>();
+      for (const m of recientes) {
+        const texto = `${m.diagnostico ?? ""} ${m.observaciones ?? ""}`;
+        for (const cruda of texto.split(/[\s,.;:()]+/)) {
+          const forma = cruda.trim();
+          if (forma.length < 4 || !/[a-záéíóúñ]/i.test(forma)) continue;
+          const clave = forma.toLowerCase();
+          if (stop.has(clave) || excluir.has(clave)) continue;
+          const actual = conteo.get(clave);
+          if (actual) actual.veces++;
+          else conteo.set(clave, { veces: 1, forma });
+        }
+      }
+      return Array.from(conteo.values())
+        .filter((t) => t.veces >= 2)
+        .sort((a, b) => b.veces - a.veces)
+        .slice(0, 40)
+        .map((t) => t.forma);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Decisión de resolución a partir del ranking (dinámica según lo que sí
+   * se identificó):
+   *  - Menciono exacta única de lote con señal de productor → resuelve.
+   *  - Si no, primer puesto con puntaje ≥5 y margen >0, con señal de
+   *    productor O con el lote exacto liderando (el campo parcial/combinado
+   *    puede desempatar lotes duplicados sin productor mencionado).
+   *  - Empates (mismo nombre y puntaje en varios lotes) → manual.
+   */
+  private resolverCandidatos(
+    candidatos: {
+      lote: Lote;
+      puntaje: number;
+      empresaPts: number;
+      loteExacto: boolean;
+    }[],
+  ): {
+    unico: boolean;
+    elegido: (typeof candidatos)[number] | undefined;
+  } {
+    if (candidatos.length === 0) return { unico: false, elegido: undefined };
+    const mejor = candidatos[0];
+    const exactosConEmpresa = candidatos.filter(
+      (c) => c.loteExacto && c.empresaPts >= 1.5,
+    );
+    const margen =
+      candidatos.length > 1 ? mejor.puntaje - candidatos[1].puntaje : Infinity;
+    const unico =
+      exactosConEmpresa.length === 1 ||
+      (mejor.puntaje >= 5 &&
+        margen > 0 &&
+        (mejor.empresaPts >= 1.5 || mejor.loteExacto));
+    return {
+      unico,
+      elegido: exactosConEmpresa.length === 1 ? exactosConEmpresa[0] : mejor,
+    };
+  }
+
+  /**
+   * Identificación de productor/lote/campo desde un texto ya transcripto
+   * (laboratorio y métricas). No persiste nada.
+   */
+  async identificarLote(
+    texto: string,
+    user: any,
+  ): Promise<{
+    resuelto: boolean;
+    idLote: number | null;
+    lote: string | null;
+    productor: string | null;
+    campo: string | null;
+    puntaje: number;
+    candidatos: {
+      idLote: number;
+      lote: string | null;
+      productor: string | null;
+      campo: string | null;
+      puntaje: number;
+      exacto: boolean;
+    }[];
+  }> {
+    const lotes = await this.lotesEnScope(user);
+    const candidatos = this.rankearLotes(texto, lotes).slice(0, 5);
+    const { unico, elegido } = this.resolverCandidatos(candidatos);
+    return {
+      resuelto: unico && !!elegido,
+      idLote: elegido?.lote.id ?? null,
+      lote: elegido?.lote.descripcion ?? null,
+      productor: elegido?.lote.empresa?.nombre ?? null,
+      campo: elegido?.lote.campo?.nombre ?? null,
+      puntaje: elegido?.puntaje ?? 0,
+      candidatos: candidatos.map((c) => ({
+        idLote: c.lote.id,
+        lote: c.lote.descripcion ?? null,
+        productor: c.lote.empresa?.nombre ?? null,
+        campo: c.lote.campo?.nombre ?? null,
+        puntaje: c.puntaje,
+        exacto: c.loteExacto,
+      })),
+    };
   }
 
   /**
@@ -804,6 +989,7 @@ export function puntuarLote(
     ...(lote.alias ?? []).map((a) => normalizar(a)).filter(Boolean),
   ].filter((n) => n.length >= 3);
   const sinEspacios = (s: string) => s.replace(/ /g, "");
+  const colapsar = (s: string) => s.replace(/(.)\1+/g, "$1");
   const nombradoExacto = nombres.find((n) => menciona(norm, n));
   if (nombradoExacto) {
     // Palabra completa ("estela" no es "este", vale también para alias): 5 y decisiva.
@@ -817,6 +1003,16 @@ export function puntuarLote(
     )
   ) {
     // Substring sin espacios ("delia polaco" dictado junto o separado): 4.
+    lotePts = 4;
+  } else if (
+    // Substring con letras dobles colapsadas: cubre el token pegado al decir
+    // "lote Accatoli" -> "lotteacatoli" (la doble c se pierde en la unión).
+    nombres.some(
+      (n) =>
+        colapsar(sinEspacios(n)).length >= 6 &&
+        colapsar(sinEspacios(norm)).includes(colapsar(sinEspacios(n))),
+    )
+  ) {
     lotePts = 4;
   } else {
     const s = Math.max(0, ...nombres.map((n) => mejorPalabra(n)));
@@ -833,9 +1029,44 @@ export function puntuarLote(
   }
 
   const campo = normalizar(lote.campo?.nombre ?? "");
-  const campoPts = menciona(norm, campo) ? 2 : 0;
+  let campoPts = 0;
+  if (menciona(norm, campo)) {
+    campoPts = 2;
+  } else {
+    // Campo parcial: una palabra del campo mencionada (exacta o fuzzy ≥0.8,
+    // ej. "hermelinda"≈"ermelinda perlo", "veloto"≈"bellotto") suma 1.
+    // La comparación fuzzy usa equivalencias fonéticas del español
+    // (b=v, ll→l, tt→t, h muda, letras dobles) porque es lo que el
+    // transcripto suele deformar en nombres de campo.
+    const fonetica = (s: string): string =>
+      s
+        .replace(/b/g, "v")
+        .replace(/h/g, "")
+        .replace(/ll/g, "l")
+        .replace(/rr/g, "r")
+        .replace(/(.)\1+/g, "$1");
+    const tokensNorm = palabras(norm);
+    const parcial = palabras(campo)
+      .filter((w) => w.length >= 4)
+      .some(
+        (w) =>
+          menciona(norm, w) ||
+          tokensNorm.some(
+            (t) =>
+              similitud(w, t) >= 0.8 ||
+              similitud(fonetica(w), fonetica(t)) >= 0.85,
+          ),
+      );
+    campoPts = parcial ? 1 : 0;
+  }
+  // Bonus combinado: campo mencionado (total o parcial) + lote bien identificado.
+  const combinadoPts = campoPts >= 1 && lotePts >= 4 ? 1 : 0;
 
-  return { puntaje: empresaPts + lotePts + campoPts, empresaPts, loteExacto };
+  return {
+    puntaje: empresaPts + lotePts + campoPts + combinadoPts,
+    empresaPts,
+    loteExacto,
+  };
 }
 
 /**

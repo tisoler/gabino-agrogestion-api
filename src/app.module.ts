@@ -23,6 +23,7 @@ import { AnalisisSueloModule } from "./analisis-suelo/analisis-suelo.module";
 import { MonitoreosModule } from "./monitoreos/monitoreos.module";
 import { FacturacionModule } from "./facturacion/facturacion.module";
 import { AseguradorasModule } from "./aseguradoras/aseguradoras.module";
+import { MalezasPestesModule } from "./malezas-pestes/malezas-pestes.module";
 import { LimpiezaModule } from "./e2e/limpieza.module";
 
 import { Empresa } from "./entities/empresa.entity";
@@ -49,6 +50,8 @@ import { AnalisisSuelo } from "./entities/analisis-suelo.entity";
 import { AnalisisSueloDetalle } from "./entities/analisis-suelo-detalle.entity";
 import { MonitoreoLote } from "./entities/monitoreo-lote.entity";
 import { Aseguradora } from "./entities/aseguradora.entity";
+import { MalezaPeste } from "./entities/maleza-peste.entity";
+import { PruebaAsrMedicion } from "./entities/prueba-asr-medicion.entity";
 import { FacturacionConfig } from "./entities/facturacion-config.entity";
 import { PrecioPizarra } from "./entities/precio-pizarra.entity";
 import { ProduccionPago } from "./entities/produccion-pago.entity";
@@ -92,6 +95,8 @@ import { ProduccionPago } from "./entities/produccion-pago.entity";
           AnalisisSueloDetalle,
           MonitoreoLote,
           Aseguradora,
+          MalezaPeste,
+          PruebaAsrMedicion,
           FacturacionConfig,
           PrecioPizarra,
           ProduccionPago,
@@ -123,6 +128,7 @@ import { ProduccionPago } from "./entities/produccion-pago.entity";
     MonitoreosModule,
     FacturacionModule,
     AseguradorasModule,
+    MalezasPestesModule,
     LimpiezaModule,
   ],
 })

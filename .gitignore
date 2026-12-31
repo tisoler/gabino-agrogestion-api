@@ -41,6 +41,9 @@ lerna-debug.log*
 
 # Firebase
 firebase-service-account.json
+# Laboratorio TinyASR: binario compilado y modelos (se descargan aparte)
+tools/tinyasr-cli
+tinyasr-models/
 
 docker-compose.yml
 # Temporales de OCR (análisis de suelo, sólo dev en macOS)

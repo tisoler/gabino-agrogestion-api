@@ -46,11 +46,13 @@ export class TranscripcionService {
     buffer: Buffer,
     nombreArchivo = "audio.m4a",
     mimeType = "audio/m4a",
+    proveedor?: TranscriptionProvider,
+    prompt?: string,
   ): Promise<TranscripcionResultado> {
     if (buffer.length > MAX_MB * 1024 * 1024) {
       throw new Error(`El audio supera el máximo de ${MAX_MB} MB.`);
     }
-    switch (this.provider) {
+    switch (proveedor ?? this.provider) {
       case "groq":
         return this.transcribirRemoto(
           "https://api.groq.com/openai/v1/audio/transcriptions",
@@ -59,6 +61,7 @@ export class TranscripcionService {
           buffer,
           nombreArchivo,
           mimeType,
+          prompt,
         );
       case "openai":
         return this.transcribirRemoto(
@@ -68,6 +71,7 @@ export class TranscripcionService {
           buffer,
           nombreArchivo,
           mimeType,
+          prompt,
         );
       default:
         return {
@@ -96,6 +100,7 @@ export class TranscripcionService {
     buffer: Buffer,
     nombreArchivo: string,
     mimeType: string,
+    prompt?: string,
   ): Promise<TranscripcionResultado> {
     const form = new FormData();
     form.append(
@@ -106,6 +111,11 @@ export class TranscripcionService {
     form.append("model", model);
     form.append("language", "es");
     form.append("response_format", "verbose_json");
+    // Contexto del ámbito (productores/campos/lotes/insumos): ayuda a
+    // Whisper con nombres propios. El prompt de Whisper es una condición
+    // débil (no una lista cerrada), acotado a ~900 caracteres.
+    const promptLimpio = prompt?.replace(/\s+/g, " ").trim().slice(0, 900);
+    if (promptLimpio) form.append("prompt", promptLimpio);
 
     let respuesta: Response;
     try {
