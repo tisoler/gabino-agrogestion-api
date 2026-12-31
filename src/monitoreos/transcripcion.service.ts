@@ -102,33 +102,64 @@ export class TranscripcionService {
     mimeType: string,
     prompt?: string,
   ): Promise<TranscripcionResultado> {
-    const form = new FormData();
-    form.append(
-      "file",
-      new Blob([buffer as unknown as ArrayBuffer], { type: mimeType }),
-      nombreArchivo,
-    );
-    form.append("model", model);
-    form.append("language", "es");
-    form.append("response_format", "verbose_json");
     // Contexto del ámbito (productores/campos/lotes/insumos): ayuda a
     // Whisper con nombres propios. El prompt de Whisper es una condición
-    // débil (no una lista cerrada), acotado a ~900 caracteres.
-    const promptLimpio = prompt?.replace(/\s+/g, " ").trim().slice(0, 900);
-    if (promptLimpio) form.append("prompt", promptLimpio);
+    // débil (no una lista cerrada). Groq lo limita a 896: por encima
+    // responde 400 y la nota no se puede crear. Se recorta por bytes
+    // UTF-8 (el conteo más estricto posible) para no pasarse con tildes.
+    const recortarBytes = (s: string, maxBytes: number): string => {
+      if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
+      let out = "";
+      let bytes = 0;
+      for (const ch of s) {
+        const b = Buffer.byteLength(ch, "utf8");
+        if (bytes + b > maxBytes) break;
+        out += ch;
+        bytes += b;
+      }
+      return out.trimEnd();
+    };
+    const promptLimpio = prompt
+      ? recortarBytes(prompt.replace(/\s+/g, " ").trim(), 896) || undefined
+      : undefined;
 
-    let respuesta: Response;
-    try {
-      respuesta = await fetch(url, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        body: form,
-        signal: AbortSignal.timeout(120_000),
-      });
-    } catch (e) {
-      throw new Error(
-        `No se pudo contactar al servicio de transcripción: ${(e as Error).message}`,
+    const armarForm = (incluirPrompt: boolean): FormData => {
+      const form = new FormData();
+      form.append(
+        "file",
+        new Blob([buffer as unknown as ArrayBuffer], { type: mimeType }),
+        nombreArchivo,
       );
+      form.append("model", model);
+      form.append("language", "es");
+      form.append("response_format", "verbose_json");
+      if (incluirPrompt && promptLimpio) form.append("prompt", promptLimpio);
+      return form;
+    };
+
+    const postTranscripcion = async (form: FormData): Promise<Response> => {
+      try {
+        return await fetch(url, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: form,
+          signal: AbortSignal.timeout(120_000),
+        });
+      } catch (e) {
+        throw new Error(
+          `No se pudo contactar al servicio de transcripción: ${(e as Error).message}`,
+        );
+      }
+    };
+
+    let respuesta = await postTranscripcion(armarForm(true));
+    if (!respuesta.ok && respuesta.status === 400 && promptLimpio) {
+      // Red de seguridad: si el proveedor rechaza el prompt (largo/formato),
+      // se reintenta sin contexto antes que perder la nota.
+      this.logger.warn(
+        "Groq rechazó el prompt contextual (400); reintento sin prompt.",
+      );
+      respuesta = await postTranscripcion(armarForm(false));
     }
     if (!respuesta.ok) {
       const cuerpo = await respuesta.text().catch(() => "");
