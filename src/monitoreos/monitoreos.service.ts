@@ -423,6 +423,19 @@ export class MonitoreosService {
     opts: { fecha?: string; hora?: string } = {},
   ): Promise<DesdeAudioResultado> {
     const per = periodoActual();
+
+    const lotes = await this.lotesEnScope(user);
+    const prompt = await this.promptContexto(user, lotes);
+    const { texto } = await this.transcripcion.transcribir(
+      buffer,
+      nombreOriginal,
+      mimeType,
+      undefined,
+      prompt,
+    );
+
+    // El audio se sube a Spaces recién después de transcribir bien: si la
+    // transcripción falla no quedan objetos huérfanos en el bucket.
     let audioUrl: string | null = null;
     try {
       const ext = (nombreOriginal.split(".").pop() ?? "m4a").toLowerCase();
@@ -436,16 +449,6 @@ export class MonitoreosService {
       // Sin Spaces configurado (o fallo de subida) se sigue sin audio_url.
       this.logger.warn(`Audio sin subir a Spaces: ${(e as Error).message}`);
     }
-
-    const lotes = await this.lotesEnScope(user);
-    const prompt = await this.promptContexto(user, lotes);
-    const { texto } = await this.transcripcion.transcribir(
-      buffer,
-      nombreOriginal,
-      mimeType,
-      undefined,
-      prompt,
-    );
     const candidatos = this.rankearLotes(texto, lotes).slice(0, 5);
     const { unico, elegido } = this.resolverCandidatos(candidatos);
     this.logger.log(
@@ -598,7 +601,8 @@ export class MonitoreosService {
     const frecuentes = await this.terminosFrecuentes(user, excluir);
     if (frecuentes.length)
       partes.push(`Términos frecuentes: ${frecuentes.join(", ")}.`);
-    return partes.join(" ").slice(0, 900);
+    // Tope 896: límite de caracteres del prompt en Groq (por encima, 400).
+    return partes.join(" ").slice(0, 896);
   }
 
   /**
