@@ -44,7 +44,7 @@ export interface ProduccionBalance {
   precioReferencia: number | null;
   /** @deprecated siempre false con el plan mensual (compatibilidad). */
   usoTarifaBase: boolean;
-  /** Meses devengados (alta inclusiva → cosecha/pago o hoy si pendiente). */
+  /** Meses devengados dentro del semestre de alta (inicio del semestre → pago/fin). */
   meses: number;
   fechaPago: Date | null;
 }
@@ -182,15 +182,24 @@ export function validarSegmentos(
   return out;
 }
 
+/** Índice de mes del primer mes del semestre (ene–jun o jul–dic) de `d`. */
+const inicioSemestreIdx = (d: Date): number => {
+  const idx = idxMes(d);
+  const mes = d.getMonth(); // 0-11
+  return idx - (mes >= 6 ? mes - 6 : mes);
+};
+
 /**
  * Montos devengados por producción bajo el plan mensual.
  *
- * Por empresa y mes calendario: activas = producciones con
- * mesDeAlta ≤ mes ≤ mesDeCierre (cosecha/pago si pagada; mes actual si
- * pendiente). La cuota del mes es el precio del segmento según activas
- * (0 si no hay activas) y se prorratea entre las activas de ese mes.
- * El monto de cada producción es la suma de sus partes; si está pagada
- * con snapshot, manda el snapshot (congelado).
+ * Cada producción pertenece al semestre de su fecha de creación
+ * (ene–jun o jul–dic) y devenga las cuotas de ese semestre: la cuota
+ * mensual es el precio del segmento según la cantidad de producciones
+ * de la empresa en ese semestre, prorrateada entre ellas. Cargar tarde
+ * en el semestre no reduce lo devengado (los meses se cuentan desde el
+ * inicio del semestre), y el devengado se corta al pagar (cosecha) o al
+ * terminar el semestre, lo que ocurra primero. Si está pagada con
+ * snapshot, manda el snapshot (congelado).
  */
 export function calcularMontosPlan(
   producciones: ProduccionPlanInput[],
@@ -198,57 +207,38 @@ export function calcularMontosPlan(
   hoy: Date = new Date(),
 ): Map<number, MontoPlan> {
   const hoyIdx = idxMes(hoy);
-  const porEmpresa = new Map<number, ProduccionPlanInput[]>();
+  const porEmpresaSemestre = new Map<string, ProduccionPlanInput[]>();
   for (const p of producciones) {
-    const arr = porEmpresa.get(p.idEmpresa) ?? [];
+    const clave = `${p.idEmpresa}:${inicioSemestreIdx(new Date(p.creadoEn))}`;
+    const arr = porEmpresaSemestre.get(clave) ?? [];
     arr.push(p);
-    porEmpresa.set(p.idEmpresa, arr);
+    porEmpresaSemestre.set(clave, arr);
   }
 
   const resultado = new Map<number, MontoPlan>();
-  for (const grupo of porEmpresa.values()) {
-    const conMes = grupo.map((p) => {
-      const inicio = idxMes(new Date(p.creadoEn));
+  for (const grupo of porEmpresaSemestre.values()) {
+    const inicioSem = inicioSemestreIdx(new Date(grupo[0].creadoEn));
+    const finSem = inicioSem + 5;
+    const cuota = precioSegunActivas(grupo.length, segmentos);
+    const montoPorMes = grupo.length > 0 ? cuota / grupo.length : 0;
+
+    for (const p of grupo) {
       const cierre =
         p.estado === "pagado" && p.fechaPago
-          ? idxMes(new Date(p.fechaPago))
-          : hoyIdx;
-      return { p, inicio, fin: Math.max(cierre, inicio) };
-    });
-    const minIdx = Math.min(...conMes.map((c) => c.inicio));
-    const maxIdx = Math.max(...conMes.map((c) => c.fin));
-    const activasPorMes = new Map<number, number>();
-    for (let m = minIdx; m <= maxIdx; m++) {
-      activasPorMes.set(
-        m,
-        conMes.filter((c) => c.inicio <= m && m <= c.fin).length,
-      );
-    }
-    const cuotaPorMes = new Map<number, number>();
-    for (const [m, activas] of activasPorMes) {
-      cuotaPorMes.set(m, precioSegunActivas(activas, segmentos));
-    }
-
-    for (const { p, inicio, fin } of conMes) {
-      let monto = 0;
-      for (let m = inicio; m <= fin; m++) {
-        const activas = activasPorMes.get(m) ?? 0;
-        if (activas > 0) monto += (cuotaPorMes.get(m) ?? 0) / activas;
-      }
-      const meses = fin - inicio + 1;
+          ? Math.min(idxMes(new Date(p.fechaPago)), finSem)
+          : Math.min(hoyIdx, finSem);
+      const fin = Math.max(cierre, inicioSem);
+      const meses = fin - inicioSem + 1;
       resultado.set(p.idCampania, {
         monto:
           p.estado === "pagado" && p.montoSnapshot != null
             ? Number(p.montoSnapshot)
-            : monto,
+            : montoPorMes * meses,
         meses:
           p.estado === "pagado" && p.mesesSnapshot != null
             ? Number(p.mesesSnapshot)
             : meses,
-        precioSegmento: precioSegunActivas(
-          activasPorMes.get(fin) ?? 0,
-          segmentos,
-        ),
+        precioSegmento: cuota,
       });
     }
   }
@@ -388,8 +378,6 @@ export class FacturacionService {
     const montos = calcularMontosPlan(inputs, segmentos, new Date());
 
     const empresas = new Map<number, EmpresaBalance>();
-    const aCobrar = 0;
-    const cobrado = 0;
     let pendientes = 0;
     let pagados = 0;
 
@@ -476,6 +464,16 @@ export class FacturacionService {
         });
       }
     }
+
+    // Resumen derivado de los totales por empresa (fuente única de verdad).
+    const aCobrar = [...empresas.values()].reduce(
+      (acc, e) => acc + e.aCobrar,
+      0,
+    );
+    const cobrado = [...empresas.values()].reduce(
+      (acc, e) => acc + e.cobrado,
+      0,
+    );
 
     return {
       desde: desdeDate.toISOString().slice(0, 10),

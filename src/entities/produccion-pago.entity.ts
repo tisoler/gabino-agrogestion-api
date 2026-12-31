@@ -57,7 +57,7 @@ export class ProduccionPago {
   @Column({ name: "fecha_pago", type: "timestamptz", nullable: true })
   fechaPago: Date | null;
 
-  /** Meses devengados congelados al pagar (alta → cosecha/pago, inclusivo). */
+  /** Meses devengados congelados al pagar (semestre de alta → cosecha/pago, inclusivo). */
   @Column({ type: "int", nullable: true })
   meses: number | null;
 
