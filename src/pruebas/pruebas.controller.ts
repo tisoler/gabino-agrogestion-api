@@ -248,39 +248,46 @@ export class PruebasController {
     tinyasr: ResultadoMotor;
     parakeet: ResultadoMotor;
   }): Promise<void> {
+    const esperado = datos.textoEsperado?.trim() ? datos.textoEsperado : null;
+    const legado = {
+      idUsuario:
+        String(datos.user?.firebaseUid ?? datos.user?.id ?? "") || null,
+      origen: datos.origen,
+      idMonitoreo: datos.idMonitoreo ?? null,
+      textoEsperado: esperado,
+      whisperTexto: datos.whisper.texto,
+      whisperMs: datos.whisper.ms,
+      whisperResuelto: datos.whisper.identificacion?.resuelto ?? null,
+      whisperIdLote: datos.whisper.identificacion?.idLote ?? null,
+      whisperPuntaje: datos.whisper.identificacion?.puntaje ?? null,
+      werWhisper: esperado ? this.wer(esperado, datos.whisper.texto) : null,
+      tinyTexto: datos.tinyasr.texto,
+      tinyMs: datos.tinyasr.ms,
+      tinyResuelto: datos.tinyasr.identificacion?.resuelto ?? null,
+      tinyIdLote: datos.tinyasr.identificacion?.idLote ?? null,
+      tinyPuntaje: datos.tinyasr.identificacion?.puntaje ?? null,
+      werTiny: esperado ? this.wer(esperado, datos.tinyasr.texto) : null,
+    };
+    const completa = {
+      ...legado,
+      parakeetTexto: datos.parakeet.texto,
+      parakeetMs: datos.parakeet.ms,
+      parakeetResuelto: datos.parakeet.identificacion?.resuelto ?? null,
+      parakeetIdLote: datos.parakeet.identificacion?.idLote ?? null,
+      parakeetPuntaje: datos.parakeet.identificacion?.puntaje ?? null,
+      werParakeet: esperado ? this.wer(esperado, datos.parakeet.texto) : null,
+    };
     try {
-      const esperado = datos.textoEsperado?.trim() ? datos.textoEsperado : null;
-      await this.medicionRepo.save(
-        this.medicionRepo.create({
-          idUsuario:
-            String(datos.user?.firebaseUid ?? datos.user?.id ?? "") || null,
-          origen: datos.origen,
-          idMonitoreo: datos.idMonitoreo ?? null,
-          textoEsperado: esperado,
-          whisperTexto: datos.whisper.texto,
-          whisperMs: datos.whisper.ms,
-          whisperResuelto: datos.whisper.identificacion?.resuelto ?? null,
-          whisperIdLote: datos.whisper.identificacion?.idLote ?? null,
-          whisperPuntaje: datos.whisper.identificacion?.puntaje ?? null,
-          werWhisper: esperado ? this.wer(esperado, datos.whisper.texto) : null,
-          tinyTexto: datos.tinyasr.texto,
-          tinyMs: datos.tinyasr.ms,
-          tinyResuelto: datos.tinyasr.identificacion?.resuelto ?? null,
-          tinyIdLote: datos.tinyasr.identificacion?.idLote ?? null,
-          tinyPuntaje: datos.tinyasr.identificacion?.puntaje ?? null,
-          werTiny: esperado ? this.wer(esperado, datos.tinyasr.texto) : null,
-          parakeetTexto: datos.parakeet.texto,
-          parakeetMs: datos.parakeet.ms,
-          parakeetResuelto: datos.parakeet.identificacion?.resuelto ?? null,
-          parakeetIdLote: datos.parakeet.identificacion?.idLote ?? null,
-          parakeetPuntaje: datos.parakeet.identificacion?.puntaje ?? null,
-          werParakeet: esperado
-            ? this.wer(esperado, datos.parakeet.texto)
-            : null,
-        }),
-      );
+      await this.medicionRepo.save(this.medicionRepo.create(completa));
+      return;
     } catch {
-      // La tabla puede no existir aún (migraciones 054/055 sin aplicar): el
+      // Sin migración 055 (columnas parakeet_*): guardar al menos lo legacy
+      // (Whisper/Tiny) en vez de perder la medición entera.
+    }
+    try {
+      await this.medicionRepo.save(this.medicionRepo.create(legado));
+    } catch {
+      // La tabla puede no existir aún (migración 054 sin aplicar): el
       // laboratorio sigue funcionando sin persistir.
     }
   }
@@ -289,10 +296,22 @@ export class PruebasController {
   @Roles(RolesConst.SYS_ADMIN)
   @ApiOperation({ summary: "Laboratorio: historial de mediciones ASR" })
   async mediciones() {
-    return this.medicionRepo.find({
-      order: { createdAt: "DESC" },
-      take: 100,
-    });
+    try {
+      return await this.medicionRepo.find({
+        order: { createdAt: "DESC" },
+        take: 100,
+      });
+    } catch {
+      // Sin migración 055 las columnas parakeet_* no existen y el find por
+      // entidad falla: servir las filas tal cual están en la tabla.
+      try {
+        return await this.medicionRepo.query(
+          'SELECT * FROM "prueba_asr_medicion" ORDER BY "created_at" DESC LIMIT 100',
+        );
+      } catch {
+        return [];
+      }
+    }
   }
 
   @Get("borradores")

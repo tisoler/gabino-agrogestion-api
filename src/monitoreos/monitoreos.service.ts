@@ -470,13 +470,14 @@ export class MonitoreosService {
           contenido,
         );
         parakeetRes = { texto: r.texto, candidatos: rankP, res: resP, evaluacion };
+        const suficiente = parakeetSuficiente(evaluacion);
         this.logger.log(
-          `[voz:parakeet] unico=${resP.unico} puntaje=${evaluacion.puntajeTop} margen=${evaluacion.margen} exactoId=${evaluacion.exactoId ? 1 : 0} candidatos=${rankP.length} texto="${r.texto.slice(0, 120)}"`,
+          `[voz:parakeet] unico=${resP.unico} puntaje=${evaluacion.puntajeTop} margen=${evaluacion.margen} exactoId=${evaluacion.exactoId ? 1 : 0} candidatos=${rankP.length} saltaWhisper=${suficiente ? 1 : 0} texto="${r.texto.slice(0, 120)}"`,
         );
-        if (resP.unico && resP.elegido) {
+        if (suficiente && resP.elegido) {
           texto = r.texto;
           candidatos = rankP;
-          unico = true;
+          unico = resP.unico;
           elegido = resP.elegido;
         }
       } catch (e) {
@@ -1597,6 +1598,18 @@ export function compararEvaluacionesVoz(
     if (va !== vb) return (va as number) - (vb as number);
   }
   return 0;
+}
+
+/**
+ * ¿La sugerencia de Parakeet alcanza para no llamar a Whisper? Único, o
+ * líder fuerte (puntaje ≥5 con margen ≥3) con nombre de identificación
+ * exacto/fonético en el texto. Es un umbral conservador, para validar
+ * contra las mediciones del laboratorio: casos como #77 (puntaje 1, sin
+ * margen) siguen comparando contra Whisper porque ahí el fallback puede
+ * cambiar el ganador.
+ */
+export function parakeetSuficiente(ev: EvaluacionVoz): boolean {
+  return ev.unico || (ev.exactoId && ev.puntajeTop >= 5 && ev.margen >= 3);
 }
 
 /** Motor ganador entre Parakeet y Whisper; en empate, Whisper. */

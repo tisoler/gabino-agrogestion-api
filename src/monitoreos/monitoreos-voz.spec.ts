@@ -3,6 +3,7 @@ import {
   compararEvaluacionesVoz,
   contarContenidoExacto,
   elegirMotorVoz,
+  parakeetSuficiente,
   tieneMencionFonetica,
 } from "./monitoreos.service";
 
@@ -65,6 +66,33 @@ describe("compararEvaluacionesVoz (Parakeet vs Whisper)", () => {
   it("empate total: gana Whisper", () => {
     expect(elegirMotorVoz({ ...base }, { ...base })).toBe("whisper");
     expect(compararEvaluacionesVoz({ ...base }, { ...base })).toBe(0);
+  });
+});
+
+describe("parakeetSuficiente (saltar Whisper)", () => {
+  it("el único siempre alcanza", () => {
+    expect(parakeetSuficiente({ ...base, unico: true })).toBe(true);
+  });
+
+  it("líder fuerte con nombre exacto alcanza sin ser único", () => {
+    expect(
+      parakeetSuficiente({ ...base, exactoId: true, puntajeTop: 6, margen: 3 }),
+    ).toBe(true);
+  });
+
+  it("sin nombre exacto no alcanza, aunque lidere fuerte", () => {
+    expect(
+      parakeetSuficiente({ ...base, puntajeTop: 7, margen: 4 }),
+    ).toBe(false);
+  });
+
+  it("margen chico o puntaje bajo siguen comparando (caso #77)", () => {
+    expect(
+      parakeetSuficiente({ ...base, exactoId: true, puntajeTop: 6, margen: 2 }),
+    ).toBe(false);
+    expect(
+      parakeetSuficiente({ ...base, exactoId: true, puntajeTop: 1, margen: 0 }),
+    ).toBe(false);
   });
 });
 
