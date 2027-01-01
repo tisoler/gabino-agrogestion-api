@@ -40,6 +40,9 @@ const execFileAsync = promisify(execFile);
 @Injectable()
 export class SherpaParakeetService {
   private readonly logger = new Logger(SherpaParakeetService.name);
+  // Una sola corrida a la vez: cada llamada carga el encoder (~650 MB) y
+  // dos en paralelo pueden agotar la memoria del server chico (OOM).
+  private cola: Promise<unknown> = Promise.resolve();
   private readonly cwd = process.cwd();
   readonly binPath =
     process.env.SHERPA_BIN ??
@@ -64,6 +67,21 @@ export class SherpaParakeetService {
   }
 
   async transcribir(
+    buffer: Buffer,
+    nombreOriginal: string,
+    hotwords: string[],
+  ): Promise<{ texto: string }> {
+    const tarea = this.cola.then(() =>
+      this.transcribirInterno(buffer, nombreOriginal, hotwords),
+    );
+    this.cola = tarea.then(
+      () => undefined,
+      () => undefined,
+    );
+    return tarea;
+  }
+
+  private async transcribirInterno(
     buffer: Buffer,
     nombreOriginal: string,
     hotwords: string[],
@@ -108,6 +126,7 @@ export class SherpaParakeetService {
           `--joiner=${join(this.modelDir, "joiner.int8.onnx")}`,
           "--decoding-method=modified_beam_search",
           "--max-active-paths=4",
+          "--num-threads=1",
           `--hotwords-file=${hotPath}`,
           // Score CLI 5.0 (las líneas van con :2.0): con 2.0 y la lista
           // completa del alcance el sesgo no alcanzaba a rescatar nombres;
@@ -125,12 +144,21 @@ export class SherpaParakeetService {
       if (!texto) throw new Error("Parakeet devolvió texto vacío");
       return { texto: texto.slice(0, 5000) };
     } catch (e) {
-      const err = e as { stderr?: string; message?: string };
+      const err = e as {
+        stderr?: string;
+        message?: string;
+        signal?: string;
+      };
       // El stderr de sherpa arranca con un volcado enorme de la config: el
-      // motivo real (si lo hay) está al final. Recortar desde la cola.
-      const detalle = (err.stderr ?? err.message ?? "error")
+      // motivo real está después de "Creating recognizer". Si el proceso
+      // murió cargando el modelo (OOM), el stderr termina ahí y la señal
+      // (SIGKILL) es la confirmación.
+      const crudo = err.stderr ?? err.message ?? "error";
+      const idx = crudo.lastIndexOf("Creating recognizer");
+      const base = (idx >= 0 ? crudo.slice(idx) : crudo.trim().slice(-500))
         .trim()
-        .slice(-1200);
+        .slice(0, 1200);
+      const detalle = err.signal ? `${base} [señal=${err.signal}]` : base;
       this.logger.warn(`Parakeet falló: ${detalle}`);
       throw new Error(`Parakeet falló: ${detalle}`);
     } finally {
