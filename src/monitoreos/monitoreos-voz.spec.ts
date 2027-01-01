@@ -3,6 +3,7 @@ import {
   compararEvaluacionesVoz,
   contarContenidoExacto,
   elegirMotorVoz,
+  expandirHotwords,
   parakeetSuficiente,
   tieneMencionFonetica,
 } from "./monitoreos.service";
@@ -93,6 +94,23 @@ describe("parakeetSuficiente (saltar Whisper)", () => {
     expect(
       parakeetSuficiente({ ...base, exactoId: true, puntajeTop: 1, margen: 0 }),
     ).toBe(false);
+  });
+});
+
+describe("expandirHotwords", () => {
+  it("agrega unigramas de los nombres compuestos", () => {
+    const out = expandirHotwords(["Ermelinda Perlo", "Lisandro Ribot", "Accatoli"]);
+    expect(out).toContain("Ermelinda Perlo");
+    expect(out).toContain("Ermelinda");
+    expect(out).toContain("Perlo");
+    expect(out).toContain("Lisandro");
+    expect(out).toContain("Ribot");
+    expect(out).toContain("Accatoli");
+  });
+
+  it("descarta vacíos y palabras de menos de 3 caracteres, sin duplicar", () => {
+    const out = expandirHotwords(["La Rosa", "  ", "Rosa"]);
+    expect(out).toEqual(["La Rosa", "Rosa"]);
   });
 });
 

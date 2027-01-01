@@ -87,6 +87,7 @@ export class SherpaParakeetService {
         new Set(hotwords.map(limpiar).filter(Boolean)),
       ).map((h) => `${h} :2.0`);
       writeFileSync(hotPath, lineas.join("\n") + "\n");
+      this.logger.log(`Parakeet: ${lineas.length} hotwords`);
 
       const libDir = join(dirname(this.binPath), "..", "lib");
       const env = {
@@ -108,7 +109,10 @@ export class SherpaParakeetService {
           "--decoding-method=modified_beam_search",
           "--max-active-paths=4",
           `--hotwords-file=${hotPath}`,
-          "--hotwords-score=2.0",
+          // Score CLI 5.0 (las líneas van con :2.0): con 2.0 y la lista
+          // completa del alcance el sesgo no alcanzaba a rescatar nombres;
+          // 5.0 rescató #76/#77 en laboratorio sin romper el resto.
+          "--hotwords-score=5.0",
           "--modeling-unit=bpe",
           `--bpe-vocab=${join(this.modelDir, "bpe.vocab")}`,
           wavPath,

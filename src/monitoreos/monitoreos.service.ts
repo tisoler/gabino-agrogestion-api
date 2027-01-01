@@ -789,16 +789,18 @@ export class MonitoreosService {
     contenido: string[];
   }> {
     const l = await this.listasContexto(user, lotes);
-    const hotwords = Array.from(
-      new Set([
-        ...l.productores,
-        ...l.campos,
-        ...l.nombresLotes,
-        ...l.malezas,
-        ...l.insumos,
-        ...l.frecuentes,
-      ]),
-    );
+    // Frases completas + unigramas: quien dicta dice "Hermelinda" (una
+    // palabra del campo "Ermelinda Perlo"), no la frase entera, y el
+    // hotword de frase no dispara en ese caso. Verificado en laboratorio:
+    // con unigramas, Parakeet rescata nombres que con solo frases no.
+    const hotwords = expandirHotwords([
+      ...l.productores,
+      ...l.campos,
+      ...l.nombresLotes,
+      ...l.malezas,
+      ...l.insumos,
+      ...l.frecuentes,
+    ]);
     // Palabras de identificación (productor/campo/lote) para el gate de
     // aceptación: un insumo o una maleza mencionados no prueban que el
     // lote se haya entendido bien.
@@ -1641,6 +1643,24 @@ export function tieneMencionFonetica(texto: string, nombres: string[]): boolean 
   return nombres.some((n) =>
     palabras(normalizar(n)).some((w) => w.length >= 4 && tokens.has(fonetica(w))),
   );
+}
+
+/**
+ * Hotwords con unigramas: cada nombre completo más cada palabra que lo
+ * compone (≥3 caracteres). Sin los unigramas, "Ermelinda Perlo" como frase
+ * no ayuda cuando el dictado dice solo "Hermelinda"/"Ermelinda".
+ */
+export function expandirHotwords(nombres: string[]): string[] {
+  const out = new Set<string>();
+  for (const nombre of nombres) {
+    const limpio = nombre.trim();
+    if (!limpio) continue;
+    out.add(limpio);
+    for (const w of limpio.split(/\s+/)) {
+      if (w.length >= 3) out.add(w);
+    }
+  }
+  return Array.from(out);
 }
 
 /** Cantidad de términos del catálogo de contenido mencionados tal cual. */
