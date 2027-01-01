@@ -11,6 +11,7 @@ import { MonitoreoLote } from "../entities/monitoreo-lote.entity";
 import { Campania } from "../entities/campania.entity";
 import { Lote } from "../entities/lote.entity";
 import { MalezaPeste } from "../entities/maleza-peste.entity";
+import { PruebaAsrMedicion } from "../entities/prueba-asr-medicion.entity";
 import { Roles } from "../constantes";
 import { CreateMonitoreoDto } from "./dto/create-monitoreo.dto";
 import { UpdateMonitoreoDto } from "./dto/update-monitoreo.dto";
@@ -70,6 +71,8 @@ export class MonitoreosService {
     @InjectRepository(Lote) private loteRepo: Repository<Lote>,
     @InjectRepository(MalezaPeste)
     private malezaPesteRepo: Repository<MalezaPeste>,
+    @InjectRepository(PruebaAsrMedicion)
+    private medicionRepo: Repository<PruebaAsrMedicion>,
     private spaces: SpacesService,
     private transcripcion: TranscripcionService,
     private contenido: VozContenidoService,
@@ -446,6 +449,7 @@ export class MonitoreosService {
       candidatos: typeof candidatos;
       res: ReturnType<MonitoreosService["resolverCandidatos"]>;
       evaluacion: EvaluacionVoz;
+      ms: number;
     } | null = null;
     let nombresIdentificacion: string[] = [];
     let terminosContenido: string[] = [];
@@ -455,11 +459,13 @@ export class MonitoreosService {
           await this.hotwordsContexto(user, lotes);
         nombresIdentificacion = identificacion;
         terminosContenido = contenido;
+        const tParakeet = Date.now();
         const r = await this.parakeet.transcribir(
           buffer,
           nombreOriginal,
           hotwords,
         );
+        const msParakeet = Date.now() - tParakeet;
         const rankP = this.rankearLotes(r.texto, lotes).slice(0, 5);
         const resP = this.resolverCandidatos(rankP);
         const evaluacion = this.evaluarVoz(
@@ -469,7 +475,13 @@ export class MonitoreosService {
           identificacion,
           contenido,
         );
-        parakeetRes = { texto: r.texto, candidatos: rankP, res: resP, evaluacion };
+        parakeetRes = {
+          texto: r.texto,
+          candidatos: rankP,
+          res: resP,
+          evaluacion,
+          ms: msParakeet,
+        };
         const suficiente = parakeetSuficiente(evaluacion);
         this.logger.log(
           `[voz:parakeet] unico=${resP.unico} puntaje=${evaluacion.puntajeTop} margen=${evaluacion.margen} exactoId=${evaluacion.exactoId ? 1 : 0} candidatos=${rankP.length} saltaWhisper=${suficiente ? 1 : 0} texto="${r.texto.slice(0, 120)}"`,
@@ -492,9 +504,25 @@ export class MonitoreosService {
     //    evaluaciones y gana el texto mejor identificado (empate: Whisper,
     //    que suele dar mejor cuerpo de texto). Si Whisper falla y hay texto
     //    de Parakeet, se rescata ese antes que perder la nota.
+    // Comparación pendiente de persistir como medición de producción (solo
+    // si corrieron ambos motores): sirve para calibrar umbrales con datos
+    // de tráfico real, no solo con el laboratorio.
+    let comparacionPendiente: {
+      parakeetTexto: string;
+      parakeetMs: number;
+      parakeetResuelto: boolean;
+      parakeetIdLote: number | null;
+      parakeetPuntaje: number;
+      whisperTexto: string;
+      whisperMs: number;
+      whisperResuelto: boolean;
+      whisperIdLote: number | null;
+      whisperPuntaje: number;
+    } | null = null;
     if (texto == null) {
       try {
         const prompt = await this.promptContexto(user, lotes);
+        const tWhisper = Date.now();
         const textoWhisper = (
           await this.transcripcion.transcribir(
             buffer,
@@ -504,6 +532,7 @@ export class MonitoreosService {
             prompt,
           )
         ).texto;
+        const msWhisper = Date.now() - tWhisper;
         const rankW = this.rankearLotes(textoWhisper, lotes).slice(0, 5);
         const resW = this.resolverCandidatos(rankW);
         const evaluacionW = this.evaluarVoz(
@@ -516,6 +545,20 @@ export class MonitoreosService {
         this.logger.log(
           `[voz:whisper] unico=${resW.unico} puntaje=${evaluacionW.puntajeTop} margen=${evaluacionW.margen} exactoId=${evaluacionW.exactoId ? 1 : 0} candidatos=${rankW.length} texto="${textoWhisper.slice(0, 120)}"`,
         );
+        if (parakeetRes) {
+          comparacionPendiente = {
+            parakeetTexto: parakeetRes.texto,
+            parakeetMs: parakeetRes.ms,
+            parakeetResuelto: parakeetRes.res.unico,
+            parakeetIdLote: parakeetRes.res.elegido?.lote.id ?? null,
+            parakeetPuntaje: parakeetRes.evaluacion.puntajeTop,
+            whisperTexto: textoWhisper,
+            whisperMs: msWhisper,
+            whisperResuelto: resW.unico,
+            whisperIdLote: resW.elegido?.lote.id ?? null,
+            whisperPuntaje: evaluacionW.puntajeTop,
+          };
+        }
         const ganaParakeet =
           parakeetRes != null &&
           parakeetRes.candidatos.length > 0 &&
@@ -647,6 +690,36 @@ export class MonitoreosService {
       audioUrl,
     });
     const creado = await this.monitoreoRepo.save(monitoreo);
+    // Medición de producción (best-effort): si fallan las columnas de la
+    // 055, se pierde solo la medición, nunca la nota ya guardada.
+    if (comparacionPendiente) {
+      try {
+        await this.medicionRepo.save(
+          this.medicionRepo.create({
+            idUsuario: creado.creadoPorUid ?? null,
+            origen: "produccion",
+            idMonitoreo: creado.id,
+            textoEsperado: null,
+            whisperTexto: comparacionPendiente.whisperTexto,
+            whisperMs: comparacionPendiente.whisperMs,
+            whisperResuelto: comparacionPendiente.whisperResuelto,
+            whisperIdLote: comparacionPendiente.whisperIdLote,
+            whisperPuntaje: comparacionPendiente.whisperPuntaje,
+            werWhisper: null,
+            parakeetTexto: comparacionPendiente.parakeetTexto,
+            parakeetMs: comparacionPendiente.parakeetMs,
+            parakeetResuelto: comparacionPendiente.parakeetResuelto,
+            parakeetIdLote: comparacionPendiente.parakeetIdLote,
+            parakeetPuntaje: comparacionPendiente.parakeetPuntaje,
+            werParakeet: null,
+          }),
+        );
+      } catch (e) {
+        this.logger.warn(
+          `Medición de producción no guardada: ${(e as Error).message}`,
+        );
+      }
+    }
     return {
       creado,
       texto,
