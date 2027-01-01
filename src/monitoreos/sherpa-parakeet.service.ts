@@ -1,6 +1,12 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { execFile } from "child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { promisify } from "util";
@@ -68,8 +74,17 @@ export class SherpaParakeetService {
       await this.aWav(buffer, nombreOriginal, wavPath);
 
       const hotPath = join(dir, "hotwords.txt");
+      // Limpiar caracteres que el BPE no codifica (paréntesis, %, dos
+      // puntos): sherpa saltea el término que no encodea, y un nombre con
+      // ":" además rompería el formato "término :score".
+      const limpiar = (h: string): string =>
+        h
+          .replace(/[:\r\n]/g, " ")
+          .replace(/[()[\]{}%+/]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
       const lineas = Array.from(
-        new Set(hotwords.map((h) => h.trim()).filter(Boolean)),
+        new Set(hotwords.map(limpiar).filter(Boolean)),
       ).map((h) => `${h} :2.0`);
       writeFileSync(hotPath, lineas.join("\n") + "\n");
 
@@ -107,7 +122,11 @@ export class SherpaParakeetService {
       return { texto: texto.slice(0, 5000) };
     } catch (e) {
       const err = e as { stderr?: string; message?: string };
-      const detalle = (err.stderr ?? err.message ?? "error").slice(0, 300);
+      // El stderr de sherpa arranca con un volcado enorme de la config: el
+      // motivo real (si lo hay) está al final. Recortar desde la cola.
+      const detalle = (err.stderr ?? err.message ?? "error")
+        .trim()
+        .slice(-1200);
       this.logger.warn(`Parakeet falló: ${detalle}`);
       throw new Error(`Parakeet falló: ${detalle}`);
     } finally {
@@ -126,7 +145,7 @@ export class SherpaParakeetService {
       buffer.toString("ascii", 0, 4) === "RIFF" &&
       buffer.toString("ascii", 8, 12) === "WAVE";
     if (esWav) {
-      writeFileSync(destino, buffer);
+      writeFileSync(destino, this.wavFmt16(buffer));
       return;
     }
     const ext = (nombreOriginal.split(".").pop() ?? "m4a").toLowerCase();
@@ -135,7 +154,20 @@ export class SherpaParakeetService {
     try {
       await execFileAsync(
         "ffmpeg",
-        ["-y", "-i", entrada, "-ar", "16000", "-ac", "1", "-f", "wav", destino],
+        [
+          "-y",
+          "-i",
+          entrada,
+          "-ar",
+          "16000",
+          "-ac",
+          "1",
+          "-f",
+          "wav",
+          "-c:a",
+          "pcm_s16le",
+          destino,
+        ],
         { timeout: 60_000 },
       );
     } catch (e) {
@@ -148,5 +180,53 @@ export class SherpaParakeetService {
         { timeout: 60_000 },
       );
     }
+    // afconvert escribe fmt extensible (40 bytes) y el lector de sherpa
+    // exige 16: normalizar siempre tras convertir.
+    writeFileSync(destino, this.wavFmt16(readFileSync(destino)));
+  }
+
+  /**
+   * Reescribe el WAV como PCM plano con chunk fmt de 16 bytes. El lector
+   * de sherpa (`Expected subchunk1_size 16`) rechaza el WAVE_FORMAT_EXTENSIBLE
+   * que emite afconvert (y algunos grabadores): alcanza con quedarse con
+   * los primeros 16 bytes del fmt, fijar el tag en 1 (PCM) y ajustar el
+   * tamaño del RIFF. Si el wav ya es fmt16, queda intacto.
+   */
+  private wavFmt16(buffer: Buffer): Buffer {
+    if (
+      buffer.length < 44 ||
+      buffer.toString("ascii", 0, 4) !== "RIFF" ||
+      buffer.toString("ascii", 8, 12) !== "WAVE"
+    ) {
+      return buffer;
+    }
+    let pos = 12;
+    let fmtPos = -1;
+    let fmtSize = 0;
+    while (pos + 8 <= buffer.length) {
+      const id = buffer.toString("ascii", pos, pos + 4);
+      const size = buffer.readUInt32LE(pos + 4);
+      if (id === "fmt ") {
+        fmtPos = pos;
+        fmtSize = size;
+        break;
+      }
+      pos += 8 + size + (size % 2);
+    }
+    if (fmtPos < 0 || fmtSize <= 16) return buffer;
+    const fmt16 = Buffer.from(buffer.subarray(fmtPos + 8, fmtPos + 8 + 16));
+    fmt16.writeUInt16LE(1, 0);
+    const resto = buffer.subarray(fmtPos + 8 + fmtSize + (fmtSize % 2));
+    const tamFmt = Buffer.alloc(4);
+    tamFmt.writeUInt32LE(16, 0);
+    const out = Buffer.concat([
+      buffer.subarray(0, fmtPos),
+      Buffer.from("fmt ", "ascii"),
+      tamFmt,
+      fmt16,
+      resto,
+    ]);
+    out.writeUInt32LE(out.length - 8, 4);
+    return out;
   }
 }
