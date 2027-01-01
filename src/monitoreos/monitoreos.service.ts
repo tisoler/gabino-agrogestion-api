@@ -10,12 +10,15 @@ import { Repository } from "typeorm";
 import { MonitoreoLote } from "../entities/monitoreo-lote.entity";
 import { Campania } from "../entities/campania.entity";
 import { Lote } from "../entities/lote.entity";
+import { MalezaPeste } from "../entities/maleza-peste.entity";
+import { PruebaAsrMedicion } from "../entities/prueba-asr-medicion.entity";
 import { Roles } from "../constantes";
 import { CreateMonitoreoDto } from "./dto/create-monitoreo.dto";
 import { UpdateMonitoreoDto } from "./dto/update-monitoreo.dto";
 import { SpacesService } from "../spaces/spaces.service";
 import { TranscripcionService } from "./transcripcion.service";
 import { VozContenidoService } from "./voz-contenido.service";
+import { SherpaParakeetService } from "./sherpa-parakeet.service";
 
 export interface FindMonitoreosFilters {
   currentEmpresaId?: number;
@@ -66,9 +69,14 @@ export class MonitoreosService {
     private monitoreoRepo: Repository<MonitoreoLote>,
     @InjectRepository(Campania) private campaniaRepo: Repository<Campania>,
     @InjectRepository(Lote) private loteRepo: Repository<Lote>,
+    @InjectRepository(MalezaPeste)
+    private malezaPesteRepo: Repository<MalezaPeste>,
+    @InjectRepository(PruebaAsrMedicion)
+    private medicionRepo: Repository<PruebaAsrMedicion>,
     private spaces: SpacesService,
     private transcripcion: TranscripcionService,
     private contenido: VozContenidoService,
+    private parakeet: SherpaParakeetService,
   ) {}
 
   private readonly logger = new Logger(MonitoreosService.name);
@@ -425,14 +433,166 @@ export class MonitoreosService {
     const per = periodoActual();
 
     const lotes = await this.lotesEnScope(user);
-    const prompt = await this.promptContexto(user, lotes);
-    const { texto } = await this.transcripcion.transcribir(
-      buffer,
-      nombreOriginal,
-      mimeType,
-      undefined,
-      prompt,
-    );
+    let texto: string | null = null;
+    let candidatos: ReturnType<MonitoreosService["rankearLotes"]> = [];
+    let unico = false;
+    let elegido: (typeof candidatos)[number] | undefined = undefined;
+
+    // 1) Parakeet local + hotwords del alcance (sin costo): si resuelve el
+    //    lote único manda directo y no se paga Whisper. Si no resuelve pero
+    //    trae candidatos, su texto compite contra el fallback de Whisper y
+    //    se guarda el mejor según la identificación que sugiere cada uno
+    //    (ver compararEvaluacionesVoz). Sin binario/modelo en el server se
+    //    saltea solo y manda Whisper.
+    let parakeetRes: {
+      texto: string;
+      candidatos: typeof candidatos;
+      res: ReturnType<MonitoreosService["resolverCandidatos"]>;
+      evaluacion: EvaluacionVoz;
+      ms: number;
+    } | null = null;
+    let nombresIdentificacion: string[] = [];
+    let terminosContenido: string[] = [];
+    if (this.parakeet.disponible()) {
+      try {
+        const { hotwords, identificacion, contenido } =
+          await this.hotwordsContexto(user, lotes);
+        nombresIdentificacion = identificacion;
+        terminosContenido = contenido;
+        const tParakeet = Date.now();
+        const r = await this.parakeet.transcribir(
+          buffer,
+          nombreOriginal,
+          hotwords,
+        );
+        const msParakeet = Date.now() - tParakeet;
+        const rankP = this.rankearLotes(r.texto, lotes).slice(0, 5);
+        const resP = this.resolverCandidatos(rankP);
+        const evaluacion = this.evaluarVoz(
+          r.texto,
+          rankP,
+          resP,
+          identificacion,
+          contenido,
+        );
+        parakeetRes = {
+          texto: r.texto,
+          candidatos: rankP,
+          res: resP,
+          evaluacion,
+          ms: msParakeet,
+        };
+        const suficiente = parakeetSuficiente(evaluacion);
+        this.logger.log(
+          `[voz:parakeet] unico=${resP.unico} puntaje=${evaluacion.puntajeTop} margen=${evaluacion.margen} exactoId=${evaluacion.exactoId ? 1 : 0} candidatos=${rankP.length} saltaWhisper=${suficiente ? 1 : 0} texto="${r.texto.slice(0, 120)}"`,
+        );
+        if (suficiente && resP.elegido) {
+          texto = r.texto;
+          candidatos = rankP;
+          unico = resP.unico;
+          elegido = resP.elegido;
+        }
+      } catch (e) {
+        this.logger.warn(
+          `Parakeet no disponible/falló, sigo con Whisper: ${(e as Error).message}`,
+        );
+      }
+    }
+
+    // 2) Whisper (fallback): proveedor configurado (Groq large-v3 por
+    //    defecto). Si Parakeet trajo sugerencias, se comparan ambas
+    //    evaluaciones y gana el texto mejor identificado (empate: Whisper,
+    //    que suele dar mejor cuerpo de texto). Si Whisper falla y hay texto
+    //    de Parakeet, se rescata ese antes que perder la nota.
+    // Comparación pendiente de persistir como medición de producción (solo
+    // si corrieron ambos motores): sirve para calibrar umbrales con datos
+    // de tráfico real, no solo con el laboratorio.
+    let comparacionPendiente: {
+      parakeetTexto: string;
+      parakeetMs: number;
+      parakeetResuelto: boolean;
+      parakeetIdLote: number | null;
+      parakeetPuntaje: number;
+      whisperTexto: string;
+      whisperMs: number;
+      whisperResuelto: boolean;
+      whisperIdLote: number | null;
+      whisperPuntaje: number;
+    } | null = null;
+    if (texto == null) {
+      try {
+        const prompt = await this.promptContexto(user, lotes);
+        const tWhisper = Date.now();
+        const textoWhisper = (
+          await this.transcripcion.transcribir(
+            buffer,
+            nombreOriginal,
+            mimeType,
+            undefined,
+            prompt,
+          )
+        ).texto;
+        const msWhisper = Date.now() - tWhisper;
+        const rankW = this.rankearLotes(textoWhisper, lotes).slice(0, 5);
+        const resW = this.resolverCandidatos(rankW);
+        const evaluacionW = this.evaluarVoz(
+          textoWhisper,
+          rankW,
+          resW,
+          nombresIdentificacion,
+          terminosContenido,
+        );
+        this.logger.log(
+          `[voz:whisper] unico=${resW.unico} puntaje=${evaluacionW.puntajeTop} margen=${evaluacionW.margen} exactoId=${evaluacionW.exactoId ? 1 : 0} candidatos=${rankW.length} texto="${textoWhisper.slice(0, 120)}"`,
+        );
+        if (parakeetRes) {
+          comparacionPendiente = {
+            parakeetTexto: parakeetRes.texto,
+            parakeetMs: parakeetRes.ms,
+            parakeetResuelto: parakeetRes.res.unico,
+            parakeetIdLote: parakeetRes.res.elegido?.lote.id ?? null,
+            parakeetPuntaje: parakeetRes.evaluacion.puntajeTop,
+            whisperTexto: textoWhisper,
+            whisperMs: msWhisper,
+            whisperResuelto: resW.unico,
+            whisperIdLote: resW.elegido?.lote.id ?? null,
+            whisperPuntaje: evaluacionW.puntajeTop,
+          };
+        }
+        const ganaParakeet =
+          parakeetRes != null &&
+          parakeetRes.candidatos.length > 0 &&
+          compararEvaluacionesVoz(parakeetRes.evaluacion, evaluacionW) > 0;
+        if (parakeetRes != null && parakeetRes.candidatos.length > 0) {
+          this.logger.log(
+            `[voz:comparacion] gana=${ganaParakeet ? "parakeet" : "whisper"} parakeet=${JSON.stringify(parakeetRes.evaluacion)} whisper=${JSON.stringify(evaluacionW)}`,
+          );
+        }
+        if (ganaParakeet && parakeetRes) {
+          texto = parakeetRes.texto;
+          candidatos = parakeetRes.candidatos;
+          unico = parakeetRes.res.unico;
+          elegido = parakeetRes.res.elegido;
+        } else {
+          texto = textoWhisper;
+          candidatos = rankW;
+          unico = resW.unico;
+          elegido = resW.elegido;
+        }
+      } catch (e) {
+        if (parakeetRes) {
+          this.logger.warn(
+            `Whisper falló, rescato el texto de Parakeet: ${(e as Error).message}`,
+          );
+          texto = parakeetRes.texto;
+          candidatos = parakeetRes.candidatos;
+          unico = parakeetRes.res.unico;
+          elegido = parakeetRes.res.elegido;
+        } else {
+          throw e;
+        }
+      }
+    }
 
     // El audio se sube a Spaces recién después de transcribir bien: si la
     // transcripción falla no quedan objetos huérfanos en el bucket.
@@ -449,8 +609,6 @@ export class MonitoreosService {
       // Sin Spaces configurado (o fallo de subida) se sigue sin audio_url.
       this.logger.warn(`Audio sin subir a Spaces: ${(e as Error).message}`);
     }
-    const candidatos = this.rankearLotes(texto, lotes).slice(0, 5);
-    const { unico, elegido } = this.resolverCandidatos(candidatos);
     this.logger.log(
       `[voz] texto="${texto.slice(0, 120)}" candidatos=${JSON.stringify(
         candidatos.map((c) => ({
@@ -532,6 +690,36 @@ export class MonitoreosService {
       audioUrl,
     });
     const creado = await this.monitoreoRepo.save(monitoreo);
+    // Medición de producción (best-effort): si fallan las columnas de la
+    // 055, se pierde solo la medición, nunca la nota ya guardada.
+    if (comparacionPendiente) {
+      try {
+        await this.medicionRepo.save(
+          this.medicionRepo.create({
+            idUsuario: creado.creadoPorUid ?? null,
+            origen: "produccion",
+            idMonitoreo: creado.id,
+            textoEsperado: null,
+            whisperTexto: comparacionPendiente.whisperTexto,
+            whisperMs: comparacionPendiente.whisperMs,
+            whisperResuelto: comparacionPendiente.whisperResuelto,
+            whisperIdLote: comparacionPendiente.whisperIdLote,
+            whisperPuntaje: comparacionPendiente.whisperPuntaje,
+            werWhisper: null,
+            parakeetTexto: comparacionPendiente.parakeetTexto,
+            parakeetMs: comparacionPendiente.parakeetMs,
+            parakeetResuelto: comparacionPendiente.parakeetResuelto,
+            parakeetIdLote: comparacionPendiente.parakeetIdLote,
+            parakeetPuntaje: comparacionPendiente.parakeetPuntaje,
+            werParakeet: null,
+          }),
+        );
+      } catch (e) {
+        this.logger.warn(
+          `Medición de producción no guardada: ${(e as Error).message}`,
+        );
+      }
+    }
     return {
       creado,
       texto,
@@ -572,7 +760,17 @@ export class MonitoreosService {
    * solo sesga el reconocimiento hacia esos nombres propios. A futuro se
    * puede nutrir con malezas/pestes frecuentes corregidas por productor.
    */
-  private async promptContexto(user: any, lotes: Lote[]): Promise<string> {
+  private async listasContexto(
+    user: any,
+    lotes: Lote[],
+  ): Promise<{
+    productores: string[];
+    campos: string[];
+    nombresLotes: string[];
+    insumos: string[];
+    malezas: string[];
+    frecuentes: string[];
+  }> {
     const unicos = (vals: (string | null | undefined)[]): string[] =>
       Array.from(
         new Set(vals.map((v) => v?.trim()).filter((v): v is string => !!v)),
@@ -584,25 +782,165 @@ export class MonitoreosService {
       ...lotes.flatMap((l) => l.alias ?? []),
     ]);
     const insumos = await this.contenido.nombresInsumos(user);
-    const partes: string[] = [];
-    if (productores.length)
-      partes.push(`Productores: ${productores.join(", ")}.`);
-    if (campos.length) partes.push(`Campos: ${campos.join(", ")}.`);
-    if (nombresLotes.length) partes.push(`Lotes: ${nombresLotes.join(", ")}.`);
-    if (insumos.length) partes.push(`Insumos: ${insumos.join(", ")}.`);
+    const malezas = await this.nombresMalezas();
     // Memoria externa por asesor: términos frecuentes de SUS monitoreos ya
     // confirmados (malezas, plagas, nombres que usa). Acotado por el recorte
     // del prompt: no crece sin límite y nunca desplaza al catálogo.
     const excluir = new Set(
-      [...productores, ...campos, ...nombresLotes, ...insumos].map((s) =>
-        s.toLowerCase(),
+      [...productores, ...campos, ...nombresLotes, ...insumos, ...malezas].map(
+        (s) => s.toLowerCase(),
       ),
     );
     const frecuentes = await this.terminosFrecuentes(user, excluir);
-    if (frecuentes.length)
-      partes.push(`Términos frecuentes: ${frecuentes.join(", ")}.`);
-    // Tope 896: límite de caracteres del prompt en Groq (por encima, 400).
-    return partes.join(" ").slice(0, 896);
+    return { productores, campos, nombresLotes, insumos, malezas, frecuentes };
+  }
+
+  private async promptContexto(user: any, lotes: Lote[]): Promise<string> {
+    const { productores, campos, nombresLotes, insumos, malezas, frecuentes } =
+      await this.listasContexto(user, lotes);
+    // Intercalado por secciones: con catálogos grandes, el join secuencial
+    // dejaba los lotes (y todo lo que seguía) fuera del tope de 896 bytes de
+    // Groq. Round-robin hasta el presupuesto para que entren productores,
+    // campos, lotes, malezas/pestes, insumos y frecuentes.
+    const secciones = [
+      { titulo: "Productores", nombres: productores },
+      { titulo: "Campos", nombres: campos },
+      { titulo: "Lotes", nombres: nombresLotes },
+      { titulo: "Malezas y pestes", nombres: malezas },
+      { titulo: "Insumos", nombres: insumos },
+      { titulo: "Términos frecuentes", nombres: frecuentes },
+    ].filter((s) => s.nombres.length > 0);
+    const elegidos: string[][] = secciones.map(() => []);
+    const idx = secciones.map(() => 0);
+    const agotada = secciones.map(() => false);
+    const costo = (): number =>
+      secciones.reduce(
+        (s, sec, i) =>
+          s +
+          (elegidos[i].length
+            ? `${sec.titulo}: ${elegidos[i].join(", ")}.`.length + 1
+            : 0),
+        0,
+      );
+    const PRESUPUESTO = 880;
+    let hay = true;
+    while (hay) {
+      hay = false;
+      for (let i = 0; i < secciones.length; i++) {
+        if (agotada[i] || idx[i] >= secciones[i].nombres.length) continue;
+        hay = true;
+        elegidos[i].push(secciones[i].nombres[idx[i]]);
+        if (costo() > PRESUPUESTO) {
+          elegidos[i].pop();
+          agotada[i] = true;
+        } else {
+          idx[i]++;
+          if (idx[i] >= secciones[i].nombres.length) agotada[i] = true;
+        }
+      }
+    }
+    return secciones
+      .map((sec, i) =>
+        elegidos[i].length ? `${sec.titulo}: ${elegidos[i].join(", ")}.` : "",
+      )
+      .filter(Boolean)
+      .join(" ")
+      .slice(0, 896);
+  }
+
+  /**
+   * Hotwords para Parakeet: todo el diccionario del alcance (productores,
+   * campos, lotes+alias, malezas/pestes, insumos y frecuentes del asesor),
+   * sin el tope de 896 bytes del prompt de Whisper.
+   */
+  private async hotwordsContexto(
+    user: any,
+    lotes: Lote[],
+  ): Promise<{
+    hotwords: string[];
+    identificacion: string[];
+    contenido: string[];
+  }> {
+    const l = await this.listasContexto(user, lotes);
+    // Frases completas + unigramas: quien dicta dice "Hermelinda" (una
+    // palabra del campo "Ermelinda Perlo"), no la frase entera, y el
+    // hotword de frase no dispara en ese caso. Verificado en laboratorio:
+    // con unigramas, Parakeet rescata nombres que con solo frases no.
+    const hotwords = expandirHotwords([
+      ...l.productores,
+      ...l.campos,
+      ...l.nombresLotes,
+      ...l.malezas,
+      ...l.insumos,
+      ...l.frecuentes,
+    ]);
+    // Palabras de identificación (productor/campo/lote) para el gate de
+    // aceptación: un insumo o una maleza mencionados no prueban que el
+    // lote se haya entendido bien.
+    const identificacion = Array.from(
+      new Set(
+        [...l.productores, ...l.campos, ...l.nombresLotes].flatMap((n) =>
+          palabras(normalizar(n)).filter((w) => w.length >= 4),
+        ),
+      ),
+    );
+    // Términos de contenido (malezas/insumos/frecuentes) para desempatar
+    // textos en la comparación Parakeet vs Whisper.
+    const contenido = Array.from(
+      new Set([...l.malezas, ...l.insumos, ...l.frecuentes]),
+    );
+    return { hotwords, identificacion, contenido };
+  }
+
+  /** ¿El texto contiene tal cual algún nombre del catálogo? */
+  private contieneNombreExacto(texto: string, nombres: string[]): boolean {
+    const norm = normalizar(texto);
+    return nombres.some((n) => menciona(norm, normalizar(n)));
+  }
+
+  /**
+   * Métricas de identificación de un texto transcripto, para comparar
+   * Parakeet vs Whisper cuando ninguno resuelve único: puntaje del mejor
+   * candidato, margen sobre el segundo, nombre exacto de identificación y
+   * términos de contenido del catálogo reconocidos.
+   */
+  private evaluarVoz(
+    texto: string,
+    candidatos: ReturnType<MonitoreosService["rankearLotes"]>,
+    res: ReturnType<MonitoreosService["resolverCandidatos"]>,
+    identificacion: string[],
+    contenido: string[],
+  ): EvaluacionVoz {
+    const mejor = candidatos[0];
+    const segundo = candidatos[1];
+    const elegido = res.elegido ?? mejor;
+    return {
+      unico: res.unico,
+      puntajeTop: mejor?.puntaje ?? 0,
+      margen: mejor ? mejor.puntaje - (segundo?.puntaje ?? 0) : 0,
+      // Exacto estricto o fonético de token completo: "Hermelinda" cuenta
+      // para "Ermelinda" (h muda), pero "Melinda" no (falta la sílaba).
+      exactoId:
+        this.contieneNombreExacto(texto, identificacion) ||
+        tieneMencionFonetica(texto, identificacion),
+      loteExacto: !!(elegido?.loteExacto ?? mejor?.loteExacto),
+      loteSubstring: !!(elegido?.loteSubstring ?? mejor?.loteSubstring),
+      empresaPts: elegido?.empresaPts ?? mejor?.empresaPts ?? 0,
+      contenidoExacto: contarContenidoExacto(texto, contenido),
+    };
+  }
+
+  /** Nombres del catálogo global de malezas/pestes, para el prompt. */
+  private async nombresMalezas(): Promise<string[]> {
+    try {
+      const items = await this.malezaPesteRepo.find({
+        where: { activo: true },
+        order: { nombre: "ASC" },
+      });
+      return items.map((i) => i.nombre).filter((n): n is string => !!n);
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -697,6 +1035,7 @@ export class MonitoreosService {
       puntaje: number;
       empresaPts: number;
       loteExacto: boolean;
+      loteSubstring: boolean;
     }[],
   ): {
     unico: boolean;
@@ -709,8 +1048,15 @@ export class MonitoreosService {
     );
     const margen =
       candidatos.length > 1 ? mejor.puntaje - candidatos[1].puntaje : Infinity;
+    // Substring fuerte único: el nombre del lote (≥6 caracteres completos o
+    // colapsados) aparece contenido en el dictado y lidera con margen ≥3.
+    // Cubre transcripciones partidas ("Lote Accatoli" → "Flote acá Toli")
+    // sin productor mencionado, donde el puntaje solo no llega a 5.
+    const substringFuerte =
+      mejor.loteSubstring && mejor.puntaje >= 4 && margen >= 3;
     const unico =
       exactosConEmpresa.length === 1 ||
+      substringFuerte ||
       (mejor.puntaje >= 5 &&
         margen > 0 &&
         (mejor.empresaPts >= 1.5 || mejor.loteExacto));
@@ -764,10 +1110,27 @@ export class MonitoreosService {
     };
   }
 
+  /** Prompt contextual de Whisper para el alcance del usuario (laboratorio ASR). */
+  async promptContextoParaUsuario(user: any): Promise<string> {
+    const lotes = await this.lotesEnScope(user);
+    return this.promptContexto(user, lotes);
+  }
+
+  /** Hotwords de Parakeet para el alcance del usuario (laboratorio ASR). */
+  async hotwordsParaUsuario(user: any): Promise<{
+    hotwords: string[];
+    identificacion: string[];
+    contenido: string[];
+  }> {
+    const lotes = await this.lotesEnScope(user);
+    return this.hotwordsContexto(user, lotes);
+  }
+
   /**
    * Heurística con tolerancia a errores de transcripción ("Lissandro"→
    * "Lisandro", "Lotte"→"Lote", "Catoli"→"Acatoli"): puntúa por similitud
-   * de palabras (Levenshtein) en empresa (máx 3), lote (máx 5) y campo (1).
+   * de palabras (Levenshtein) en empresa (máx 3), lote (máx 5) y campo
+   * (máx 2, más bonus combinado 1: el máximo total es 11, no 10).
    * La resolución exige señal de empresa (≥1.5, evita asignar el lote a otro
    * productor) y o bien mención exacta única o bien primer puesto con margen.
    */
@@ -779,6 +1142,7 @@ export class MonitoreosService {
     puntaje: number;
     empresaPts: number;
     loteExacto: boolean;
+    loteSubstring: boolean;
   }[] {
     const norm = normalizar(texto);
     if (!norm) return [];
@@ -958,9 +1322,98 @@ export function menciona(norm: string, nombre: string): boolean {
  * Empresa: promedio de mejor similitud por palabra (≥0.85→3, ≥0.7→1.5).
  * Lote (descripción + alias): mención exacta (5), substring largo (4),
  * mejor palabra (≥0.85→4, ≥0.7→2), nº ("lote 7"→2).
- * Campo: mención exacta (2); con un solo lote en ese campo alcanza para
- * resolver, con varios va a resolución manual.
+ * Campo: mención exacta (2) o parcial/fuzzy (1); con un solo lote en ese
+ * campo alcanza para resolver, con varios va a resolución manual. Bonus
+ * combinado +1 si el campo suma y el lote es fuerte (≥4): máximo total
+ * 3 + 5 + 2 + 1 = 11 (ej. #63: "Blanch" exacto suma 11, "Blancho" parcial 10).
+ *
+ * Palabras comunes del dictado excluidas del match fuzzy de lote: sin esto,
+ * "esto" ≈ "Este" (2 pts) supera al campo parcial mencionado (#73).
  */
+const STOP_LOTE = new Set([
+  "esto",
+  "esta",
+  "este",
+  "ese",
+  "esa",
+  "eso",
+  "aquel",
+  "aquella",
+  "hay",
+  "con",
+  "para",
+  "por",
+  "una",
+  "uno",
+  "unos",
+  "unas",
+  "los",
+  "las",
+  "del",
+  "en",
+  "es",
+  "se",
+  "su",
+  "al",
+  "lo",
+  "como",
+  "mas",
+  "pero",
+  "sin",
+  "sobre",
+  "entre",
+  "hasta",
+  "desde",
+  "donde",
+  "cuando",
+  "tambien",
+  "muy",
+  "bien",
+  "nada",
+  "algo",
+  "todo",
+  "toda",
+  "otro",
+  "otra",
+  "veo",
+  "ver",
+  "lote",
+  "campo",
+  "productor",
+]);
+
+/**
+ * Nombres ambiguos (demostrativos/direccionales que también son nombres de
+ * lote o campo): sueltos en el dictado valen poco ("este lote está bueno",
+ * "al norte del campo"); precedidos por "lote/campo" en la frase siguiente
+ * ("lote Este", "campo Norte") sí cuentan como mención exacta.
+ */
+const AMBIGUOS = new Set([
+  "este",
+  "esta",
+  "esto",
+  "ese",
+  "esa",
+  "eso",
+  "aquel",
+  "aquella",
+  "norte",
+  "sur",
+  "oeste",
+  "entrada",
+  "salida",
+  "centro",
+]);
+const CONTEXTO_LOTE = new Set([
+  "lote",
+  "lotes",
+  "lotte",
+  "potrero",
+  "parcela",
+  "sector",
+]);
+const CONTEXTO_CAMPO = new Set(["campo", "potrero", "establecimiento"]);
+
 export function puntuarLote(
   norm: string,
   lote: {
@@ -969,15 +1422,20 @@ export function puntuarLote(
     empresa?: { nombre?: string | null } | null;
     campo?: { nombre?: string | null } | null;
   },
-): { puntaje: number; empresaPts: number; loteExacto: boolean } {
+): {
+  puntaje: number;
+  empresaPts: number;
+  loteExacto: boolean;
+  loteSubstring: boolean;
+} {
   const tokens = palabras(norm);
-  const mejorPalabra = (nombre: string): number => {
+  const mejorPalabra = (nombre: string, toks: string[] = tokens): number => {
     const ws = palabras(nombre);
-    if (ws.length === 0 || tokens.length === 0) return 0;
+    if (ws.length === 0 || toks.length === 0) return 0;
     let suma = 0;
     for (const w of ws) {
       let mejor = 0;
-      for (const t of tokens) mejor = Math.max(mejor, similitud(w, t));
+      for (const t of toks) mejor = Math.max(mejor, similitud(w, t));
       suma += mejor;
     }
     return suma / ws.length;
@@ -988,17 +1446,41 @@ export function puntuarLote(
 
   let lotePts = 0;
   let loteExacto = false;
+  let loteSubstring = false;
   const nombres = [
     normalizar(lote.descripcion ?? ""),
     ...(lote.alias ?? []).map((a) => normalizar(a)).filter(Boolean),
   ].filter((n) => n.length >= 3);
   const sinEspacios = (s: string) => s.replace(/ /g, "");
   const colapsar = (s: string) => s.replace(/(.)\1+/g, "$1");
-  const nombradoExacto = nombres.find((n) => menciona(norm, n));
+  /** ¿El nombre va precedido por su palabra de contexto ("lote Este")? */
+  const tieneContexto = (nombre: string, contextos: Set<string>): boolean => {
+    const ws = palabras(nombre);
+    if (ws.length !== 1) return true;
+    const crudos = norm.split(" ").filter(Boolean);
+    const idx = crudos.indexOf(ws[0]);
+    // Ventana de 3 palabras previas: "lote veloto oeste" (calificador entre
+    // la palabra de contexto y el nombre) también cuenta como contextual.
+    return (
+      idx > 0 &&
+      crudos.slice(Math.max(0, idx - 3), idx).some((t) => contextos.has(t))
+    );
+  };
+  const nombradoExacto = nombres.find(
+    (n) =>
+      menciona(norm, n) &&
+      (!AMBIGUOS.has(n) || tieneContexto(n, CONTEXTO_LOTE)),
+  );
+  const nombradoAmbiguo =
+    !nombradoExacto &&
+    nombres.some((n) => AMBIGUOS.has(n) && menciona(norm, n));
   if (nombradoExacto) {
     // Palabra completa ("estela" no es "este", vale también para alias): 5 y decisiva.
     lotePts = 5;
     loteExacto = true;
+  } else if (nombradoAmbiguo) {
+    // Nombre ambiguo suelto, sin "lote" delante: mención débil, nunca decisiva.
+    lotePts = 2;
   } else if (
     nombres.some(
       (n) =>
@@ -1008,6 +1490,7 @@ export function puntuarLote(
   ) {
     // Substring sin espacios ("delia polaco" dictado junto o separado): 4.
     lotePts = 4;
+    loteSubstring = true;
   } else if (
     // Substring con letras dobles colapsadas: cubre el token pegado al decir
     // "lote Accatoli" -> "lotteacatoli" (la doble c se pierde en la unión).
@@ -1018,8 +1501,10 @@ export function puntuarLote(
     )
   ) {
     lotePts = 4;
+    loteSubstring = true;
   } else {
-    const s = Math.max(0, ...nombres.map((n) => mejorPalabra(n)));
+    const tokensLote = tokens.filter((t) => !STOP_LOTE.has(t));
+    const s = Math.max(0, ...nombres.map((n) => mejorPalabra(n, tokensLote)));
     if (s >= 0.85) lotePts = 4;
     else if (s >= 0.7) lotePts = 2;
     if (lotePts === 0) {
@@ -1034,7 +1519,10 @@ export function puntuarLote(
 
   const campo = normalizar(lote.campo?.nombre ?? "");
   let campoPts = 0;
-  if (menciona(norm, campo)) {
+  if (
+    menciona(norm, campo) &&
+    (!AMBIGUOS.has(campo) || tieneContexto(campo, CONTEXTO_CAMPO))
+  ) {
     campoPts = 2;
   } else {
     // Campo parcial: una palabra del campo mencionada (exacta o fuzzy ≥0.8,
@@ -1052,15 +1540,18 @@ export function puntuarLote(
     const tokensNorm = palabras(norm);
     const parcial = palabras(campo)
       .filter((w) => w.length >= 4)
-      .some(
-        (w) =>
-          menciona(norm, w) ||
-          tokensNorm.some(
-            (t) =>
-              similitud(w, t) >= 0.8 ||
-              similitud(fonetica(w), fonetica(t)) >= 0.85,
-          ),
-      );
+      .some((w) => {
+        if (menciona(norm, w)) return true;
+        // Palabras largas de campo admiten más deformación de transcripción
+        // ("ermelinda" escuchado "melinda" da 0,78 y debe contar).
+        const umbral = w.length >= 7 ? 0.75 : 0.8;
+        const umbralFon = w.length >= 7 ? 0.8 : 0.85;
+        return tokensNorm.some(
+          (t) =>
+            similitud(w, t) >= umbral ||
+            similitud(fonetica(w), fonetica(t)) >= umbralFon,
+        );
+      });
     campoPts = parcial ? 1 : 0;
   }
   // Bonus combinado: campo mencionado (total o parcial) + lote bien identificado.
@@ -1070,6 +1561,7 @@ export function puntuarLote(
     puntaje: empresaPts + lotePts + campoPts + combinadoPts,
     empresaPts,
     loteExacto,
+    loteSubstring,
   };
 }
 
@@ -1136,4 +1628,123 @@ export function extraerObservacion(
     .trim();
   if (resto.length < 15) return texto;
   return resto.charAt(0).toUpperCase() + resto.slice(1);
+}
+
+/** Métricas de identificación de un texto, para comparar motores ASR. */
+export interface EvaluacionVoz {
+  unico: boolean;
+  puntajeTop: number;
+  margen: number;
+  exactoId: boolean;
+  loteExacto: boolean;
+  loteSubstring: boolean;
+  empresaPts: number;
+  contenidoExacto: number;
+}
+
+/**
+ * Compara dos evaluaciones de texto: positivo si `a` es mejor, negativo si
+ * lo es `b`, 0 si empatan. Orden lexicográfico, de lo más decisivo a lo
+ * accesorio:
+ *  1. resolución única (el lote quedó identificado sin ambigüedad);
+ *  2. puntaje del mejor candidato (productor + lote + campo);
+ *  3. margen sobre el segundo candidato;
+ *  4. nombre exacto de identificación en el texto ("Hermelinda" tal cual,
+ *     no "Melinda");
+ *  5. términos de contenido del catálogo reconocidos (malezas/insumos);
+ *  6. flags del lote elegido (exacto, substring) y señal de empresa.
+ * Sin verdad de terreno solo se puede comparar identificación sugerida:
+ * un empate total lo resuelve el llamador (en producción, Whisper).
+ */
+export function compararEvaluacionesVoz(
+  a: EvaluacionVoz,
+  b: EvaluacionVoz,
+): number {
+  const claves: (keyof EvaluacionVoz)[] = [
+    "unico",
+    "puntajeTop",
+    "margen",
+    "exactoId",
+    "contenidoExacto",
+    "loteExacto",
+    "loteSubstring",
+    "empresaPts",
+  ];
+  for (const clave of claves) {
+    const va = typeof a[clave] === "boolean" ? (a[clave] ? 1 : 0) : a[clave];
+    const vb = typeof b[clave] === "boolean" ? (b[clave] ? 1 : 0) : b[clave];
+    if (va !== vb) return (va as number) - (vb as number);
+  }
+  return 0;
+}
+
+/**
+ * ¿La sugerencia de Parakeet alcanza para no llamar a Whisper? Único, o
+ * líder fuerte (puntaje ≥5 con margen ≥3) con nombre de identificación
+ * exacto/fonético en el texto. Es un umbral conservador, para validar
+ * contra las mediciones del laboratorio: casos como #77 (puntaje 1, sin
+ * margen) siguen comparando contra Whisper porque ahí el fallback puede
+ * cambiar el ganador.
+ */
+export function parakeetSuficiente(ev: EvaluacionVoz): boolean {
+  return ev.unico || (ev.exactoId && ev.puntajeTop >= 5 && ev.margen >= 3);
+}
+
+/** Motor ganador entre Parakeet y Whisper; en empate, Whisper. */
+export function elegirMotorVoz(
+  parakeet: EvaluacionVoz,
+  whisper: EvaluacionVoz,
+): "parakeet" | "whisper" {
+  return compararEvaluacionesVoz(parakeet, whisper) > 0
+    ? "parakeet"
+    : "whisper";
+}
+
+/**
+ * ¿Algún token del texto es fonéticamente igual a alguna palabra del
+ * nombre? Equivalencias del español al transcribir: h muda, b=v, ll→l,
+ * rr→r y letras dobles colapsadas. Exige igualdad de token completo:
+ * "hermelinda"≈"ermelinda" y "veloto"≈"bellotto", pero "melinda"≠"ermelinda".
+ */
+export function tieneMencionFonetica(texto: string, nombres: string[]): boolean {
+  const fonetica = (s: string): string =>
+    s
+      .replace(/b/g, "v")
+      .replace(/h/g, "")
+      .replace(/ll/g, "l")
+      .replace(/rr/g, "r")
+      .replace(/(.)\1+/g, "$1");
+  const tokens = new Set(palabras(normalizar(texto)).map(fonetica));
+  if (tokens.size === 0) return false;
+  return nombres.some((n) =>
+    palabras(normalizar(n)).some((w) => w.length >= 4 && tokens.has(fonetica(w))),
+  );
+}
+
+/**
+ * Hotwords con unigramas: cada nombre completo más cada palabra que lo
+ * compone (≥3 caracteres). Sin los unigramas, "Ermelinda Perlo" como frase
+ * no ayuda cuando el dictado dice solo "Hermelinda"/"Ermelinda".
+ */
+export function expandirHotwords(nombres: string[]): string[] {
+  const out = new Set<string>();
+  for (const nombre of nombres) {
+    const limpio = nombre.trim();
+    if (!limpio) continue;
+    out.add(limpio);
+    for (const w of limpio.split(/\s+/)) {
+      if (w.length >= 3) out.add(w);
+    }
+  }
+  return Array.from(out);
+}
+
+/** Cantidad de términos del catálogo de contenido mencionados tal cual. */
+export function contarContenidoExacto(texto: string, terminos: string[]): number {
+  const norm = normalizar(texto);
+  if (!norm) return 0;
+  const unicos = Array.from(
+    new Set(terminos.map((t) => normalizar(t)).filter((t) => t.length >= 3)),
+  );
+  return unicos.filter((t) => menciona(norm, t)).length;
 }
