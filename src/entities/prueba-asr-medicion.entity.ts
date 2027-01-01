@@ -7,7 +7,7 @@ import {
 
 /**
  * Medición del laboratorio ASR (POST /pruebas/transcribir*): una fila por
- * comparación Whisper vs TinyASR. Sin audio (solo textos y métricas).
+ * comparación Whisper vs TinyASR vs Parakeet. Sin audio (solo textos y métricas).
  * `origen` = 'toma' (grabación en la vista) | 'borrador' (audio de un
  * monitoreo en borrador, `idMonitoreo` cuando aplica).
  */
@@ -87,6 +87,36 @@ export class PruebaAsrMedicion {
     nullable: true,
   })
   werTiny: number | null;
+
+  @Column({ name: "parakeet_texto", type: "text", nullable: true })
+  parakeetTexto: string | null;
+
+  @Column({ name: "parakeet_ms", type: "int", nullable: true })
+  parakeetMs: number | null;
+
+  @Column({ name: "parakeet_resuelto", type: "boolean", nullable: true })
+  parakeetResuelto: boolean | null;
+
+  @Column({ name: "parakeet_id_lote", type: "int", nullable: true })
+  parakeetIdLote: number | null;
+
+  @Column({
+    name: "parakeet_puntaje",
+    type: "decimal",
+    precision: 5,
+    scale: 2,
+    nullable: true,
+  })
+  parakeetPuntaje: number | null;
+
+  @Column({
+    name: "wer_parakeet",
+    type: "decimal",
+    precision: 5,
+    scale: 4,
+    nullable: true,
+  })
+  werParakeet: number | null;
 
   @CreateDateColumn({ name: "created_at" })
   createdAt: Date;

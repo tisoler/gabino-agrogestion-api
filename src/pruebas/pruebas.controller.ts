@@ -30,6 +30,7 @@ import { Roles } from "../auth/decorators/roles.decorator";
 import { Roles as RolesConst } from "../constantes";
 import { PruebaAsrMedicion } from "../entities/prueba-asr-medicion.entity";
 import { TranscripcionService } from "../monitoreos/transcripcion.service";
+import { SherpaParakeetService } from "../monitoreos/sherpa-parakeet.service";
 import { MonitoreosService } from "../monitoreos/monitoreos.service";
 import { TinyAsrService } from "./tinyasr.service";
 
@@ -46,8 +47,10 @@ interface ResultadoMotor {
 
 /**
  * Laboratorio ASR (solo prueba, solo sys-admin): transcribe el mismo audio
- * con Whisper (Groq) y con TinyASR local, y devuelve ambos textos con sus
- * tiempos. Persiste cada comparación en `prueba_asr_medicion`.
+ * con Whisper (Groq, con el mismo prompt contextual de producción),
+ * Parakeet local con hotwords del alcance y TinyASR local, y devuelve los
+ * textos con sus tiempos e identificación sugerida. Persiste cada
+ * comparación en `prueba_asr_medicion`.
  */
 @ApiTags("pruebas")
 @Controller("pruebas")
@@ -57,6 +60,7 @@ export class PruebasController {
   constructor(
     private readonly transcripcion: TranscripcionService,
     private readonly tinyAsr: TinyAsrService,
+    private readonly parakeet: SherpaParakeetService,
     private readonly monitoreos: MonitoreosService,
     @InjectRepository(PruebaAsrMedicion)
     private readonly medicionRepo: Repository<PruebaAsrMedicion>,
@@ -73,6 +77,34 @@ export class PruebasController {
     } catch (e) {
       return { texto: null, ms: Date.now() - t0, error: (e as Error).message };
     }
+  }
+
+  /** Prompt contextual de producción para Whisper (si falla, sin prompt). */
+  private async promptPara(user: any): Promise<string | undefined> {
+    return this.monitoreos
+      .promptContextoParaUsuario(user)
+      .catch(() => undefined);
+  }
+
+  /**
+   * Parakeet local con las hotwords del alcance del usuario (igual que en
+   * `crearDesdeAudio`). Sin binario/modelo en este server, el motor vuelve
+   * con error explícito y los otros siguen.
+   */
+  private async correrParakeet(
+    buffer: Buffer,
+    nombreOriginal: string,
+    user: any,
+  ): Promise<ResultadoMotor> {
+    return this.correr(async () => {
+      if (!this.parakeet.disponible()) {
+        throw new Error(
+          "Parakeet no disponible en este server (binario/modelo no instalados)",
+        );
+      }
+      const { hotwords } = await this.monitoreos.hotwordsParaUsuario(user);
+      return this.parakeet.transcribir(buffer, nombreOriginal, hotwords);
+    });
   }
 
   /** Convierte un audio (m4a de la nota) a WAV PCM16 mono 16 kHz con afconvert (macOS). */
@@ -109,13 +141,17 @@ export class PruebasController {
   @ApiConsumes("multipart/form-data")
   @ApiOperation({
     summary:
-      "Comparar Whisper (Groq) vs TinyASR local con el mismo audio (WAV 16 kHz)",
+      "Comparar Whisper (Groq) vs Parakeet local vs TinyASR local con el mismo audio (WAV 16 kHz)",
   })
   async transcribir(
     @UploadedFile() audio: Express.Multer.File,
     @Request() req: any,
     @Body("esperado") esperado?: string,
-  ): Promise<{ whisper: ResultadoMotor; tinyasr: ResultadoMotor }> {
+  ): Promise<{
+    whisper: ResultadoMotor;
+    tinyasr: ResultadoMotor;
+    parakeet: ResultadoMotor;
+  }> {
     if (!audio) {
       throw new BadRequestException(
         "Falta el archivo de audio (campo 'audio').",
@@ -130,26 +166,30 @@ export class PruebasController {
       );
     }
 
-    const [whisper, tinyasr] = await Promise.all([
+    const prompt = await this.promptPara(req.user);
+    const [whisper, tinyasr, parakeet] = await Promise.all([
       this.correr(() =>
         this.transcripcion.transcribir(
           audio.buffer,
           audio.originalname,
           audio.mimetype,
           "groq",
+          prompt,
         ),
       ),
       this.correr(() => this.tinyAsr.transcribir(audio.buffer)),
+      this.correrParakeet(audio.buffer, audio.originalname, req.user),
     ]);
-    await this.enriquecerIdentificacion([whisper, tinyasr], req.user);
+    await this.enriquecerIdentificacion([whisper, tinyasr, parakeet], req.user);
     await this.guardarMedicion({
       user: req.user,
       origen: "toma",
       textoEsperado: esperado ?? null,
       whisper,
       tinyasr,
+      parakeet,
     });
-    return { whisper, tinyasr };
+    return { whisper, tinyasr, parakeet };
   }
 
   private async enriquecerIdentificacion(
@@ -206,6 +246,7 @@ export class PruebasController {
     textoEsperado?: string | null;
     whisper: ResultadoMotor;
     tinyasr: ResultadoMotor;
+    parakeet: ResultadoMotor;
   }): Promise<void> {
     try {
       const esperado = datos.textoEsperado?.trim() ? datos.textoEsperado : null;
@@ -228,10 +269,18 @@ export class PruebasController {
           tinyIdLote: datos.tinyasr.identificacion?.idLote ?? null,
           tinyPuntaje: datos.tinyasr.identificacion?.puntaje ?? null,
           werTiny: esperado ? this.wer(esperado, datos.tinyasr.texto) : null,
+          parakeetTexto: datos.parakeet.texto,
+          parakeetMs: datos.parakeet.ms,
+          parakeetResuelto: datos.parakeet.identificacion?.resuelto ?? null,
+          parakeetIdLote: datos.parakeet.identificacion?.idLote ?? null,
+          parakeetPuntaje: datos.parakeet.identificacion?.puntaje ?? null,
+          werParakeet: esperado
+            ? this.wer(esperado, datos.parakeet.texto)
+            : null,
         }),
       );
     } catch {
-      // La tabla puede no existir aún (migración 054 sin aplicar): el
+      // La tabla puede no existir aún (migraciones 054/055 sin aplicar): el
       // laboratorio sigue funcionando sin persistir.
     }
   }
@@ -275,7 +324,7 @@ export class PruebasController {
   @Roles(RolesConst.SYS_ADMIN)
   @ApiOperation({
     summary:
-      "Laboratorio: re-transcribe el audio de un borrador con Whisper y TinyASR y registra la medición",
+      "Laboratorio: re-transcribe el audio de un borrador con Whisper, Parakeet y TinyASR y registra la medición",
   })
   async transcribirBorrador(
     @Body() body: { id?: number },
@@ -284,6 +333,7 @@ export class PruebasController {
     id: number;
     whisper: ResultadoMotor;
     tinyasr: ResultadoMotor;
+    parakeet: ResultadoMotor;
   }> {
     const id = Number(body?.id);
     if (!Number.isFinite(id) || id <= 0) {
@@ -303,21 +353,25 @@ export class PruebasController {
     const bufferM4a = Buffer.from(await respuesta.arrayBuffer());
     const wav = await this.convertirAWav16(bufferM4a).catch(() => null);
 
-    const [whisper, tinyasr] = await Promise.all([
+    const prompt = await this.promptPara(req.user);
+    const [whisper, tinyasr, parakeet] = await Promise.all([
       this.correr(() =>
         this.transcripcion.transcribir(
           bufferM4a,
           "audio.m4a",
           "audio/m4a",
           "groq",
+          prompt,
         ),
       ),
       this.correr(async () => {
         if (!wav) throw new Error("No se pudo convertir el audio a WAV 16 kHz");
         return this.tinyAsr.transcribir(wav);
       }),
+      // Parakeet convierte m4a solo (ffmpeg/afconvert según el server).
+      this.correrParakeet(bufferM4a, "audio.m4a", req.user),
     ]);
-    await this.enriquecerIdentificacion([whisper, tinyasr], req.user);
+    await this.enriquecerIdentificacion([whisper, tinyasr, parakeet], req.user);
     await this.guardarMedicion({
       user: req.user,
       origen: "borrador",
@@ -325,7 +379,8 @@ export class PruebasController {
       textoEsperado: monitoreo.diagnostico,
       whisper,
       tinyasr,
+      parakeet,
     });
-    return { id, whisper, tinyasr };
+    return { id, whisper, tinyasr, parakeet };
   }
 }
