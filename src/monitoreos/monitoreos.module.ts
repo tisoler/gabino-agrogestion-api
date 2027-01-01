@@ -6,8 +6,10 @@ import { Campania } from "../entities/campania.entity";
 import { Lote } from "../entities/lote.entity";
 import { Insumo } from "../entities/insumo.entity";
 import { PruebaAsrMedicion } from "../entities/prueba-asr-medicion.entity";
+import { MalezaPeste } from "../entities/maleza-peste.entity";
 import { MonitoreosController } from "./monitoreos.controller";
 import { MonitoreosService } from "./monitoreos.service";
+import { SherpaParakeetService } from "./sherpa-parakeet.service";
 import { TranscripcionService } from "./transcripcion.service";
 import { VozContenidoService } from "./voz-contenido.service";
 import { PruebasController } from "../pruebas/pruebas.controller";
@@ -22,12 +24,14 @@ import { SpacesService } from "../spaces/spaces.service";
       Lote,
       Insumo,
       PruebaAsrMedicion,
+      MalezaPeste,
     ]),
     AuthModule,
   ],
   controllers: [MonitoreosController, PruebasController],
   providers: [
     MonitoreosService,
+    SherpaParakeetService,
     TranscripcionService,
     VozContenidoService,
     TinyAsrService,

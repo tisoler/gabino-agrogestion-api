@@ -7,8 +7,10 @@ import { ConfigService } from "@nestjs/config";
  * Proveedor configurable vía `TRANSCRIPTION_PROVIDER`:
  *  - `stub` (default): no llama a nadie, devuelve un texto fijo. Sirve para
  *    probar el flujo punta a punta sin keys ni costo.
- *  - `groq`: Whisper `whisper-large-v3-turbo` vía endpoint compatible OpenAI.
- *    Requiere `GROQ_API_KEY` (cuenta gratuita). Barato y suficiente para spikes.
+ *  - `groq`: Whisper `whisper-large-v3` vía endpoint compatible OpenAI
+ *    (modelo configurable con `GROQ_WHISPER_MODEL`). El modelo completo
+ *    transcribe mejor los nombres propios que el turbo destilado.
+ *    Requiere `GROQ_API_KEY` (cuenta gratuita).
  *  - `openai`: `whisper-1` (u$s 0,006/min; deprecado 26-feb-2027, migrar luego
  *    a `gpt-transcribe`). Requiere `OPENAI_API_KEY` + billing habilitado.
  *
@@ -57,7 +59,8 @@ export class TranscripcionService {
         return this.transcribirRemoto(
           "https://api.groq.com/openai/v1/audio/transcriptions",
           this.requerirKey("GROQ_API_KEY"),
-          "whisper-large-v3-turbo",
+          this.config.get<string>("GROQ_WHISPER_MODEL")?.trim() ||
+            "whisper-large-v3",
           buffer,
           nombreArchivo,
           mimeType,
@@ -133,6 +136,7 @@ export class TranscripcionService {
       form.append("model", model);
       form.append("language", "es");
       form.append("response_format", "verbose_json");
+      form.append("temperature", "0");
       if (incluirPrompt && promptLimpio) form.append("prompt", promptLimpio);
       return form;
     };
