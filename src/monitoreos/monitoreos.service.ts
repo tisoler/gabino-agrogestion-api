@@ -1056,7 +1056,8 @@ export class MonitoreosService {
   /**
    * Heurística con tolerancia a errores de transcripción ("Lissandro"→
    * "Lisandro", "Lotte"→"Lote", "Catoli"→"Acatoli"): puntúa por similitud
-   * de palabras (Levenshtein) en empresa (máx 3), lote (máx 5) y campo (1).
+   * de palabras (Levenshtein) en empresa (máx 3), lote (máx 5) y campo
+   * (máx 2, más bonus combinado 1: el máximo total es 11, no 10).
    * La resolución exige señal de empresa (≥1.5, evita asignar el lote a otro
    * productor) y o bien mención exacta única o bien primer puesto con margen.
    */
@@ -1248,8 +1249,10 @@ export function menciona(norm: string, nombre: string): boolean {
  * Empresa: promedio de mejor similitud por palabra (≥0.85→3, ≥0.7→1.5).
  * Lote (descripción + alias): mención exacta (5), substring largo (4),
  * mejor palabra (≥0.85→4, ≥0.7→2), nº ("lote 7"→2).
- * Campo: mención exacta (2); con un solo lote en ese campo alcanza para
- * resolver, con varios va a resolución manual.
+ * Campo: mención exacta (2) o parcial/fuzzy (1); con un solo lote en ese
+ * campo alcanza para resolver, con varios va a resolución manual. Bonus
+ * combinado +1 si el campo suma y el lote es fuerte (≥4): máximo total
+ * 3 + 5 + 2 + 1 = 11 (ej. #63: "Blanch" exacto suma 11, "Blancho" parcial 10).
  *
  * Palabras comunes del dictado excluidas del match fuzzy de lote: sin esto,
  * "esto" ≈ "Este" (2 pts) supera al campo parcial mencionado (#73).
